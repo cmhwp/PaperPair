@@ -1,0 +1,57 @@
+.lan-gate {
+	flex: 1;
+	overflow: auto;
+	display: grid;
+	place-items: center;
+	padding: 20px;
+	background: radial-gradient(ellipse at 35% 0, #e8eaff, transparent 76%), #f6f7fa;
+}
+.lan-gate form {
+	width: min(100%, 410px);
+	padding: clamp(18px, 5vw, 32px);
+	background: white;
+	border: 1px solid var(--line);
+	border-radius: 18px;
+	box-shadow: 0 14px 46px #1d235012;
+	display: grid;
+	gap: 18px;
+}
+.lan-title, .share-tools h3, .share-buttons, .pair-digits {
+	display: flex;
+	align-items: center;
+	gap: 8px;
+	flex-wrap: wrap;
+}
+.lan-title {
+	font-size: 17px;
+	font-weight: 650;
+	color: var(--accent);
+	margin-bottom: 6px;
+}
+.lan-gate input:not([type=checkbox]) {
+	width: 100%;
+	padding: 12px 0;
+	letter-spacing: .24em;
+	text-indent: .24em;
+	text-align: center;
+	font: 24px var(--mono);
+}
+.lan-gate input::placeholder {color: #b6bdcf}
+.lan-gate button {min-height: 42px; font-size: 15px}
+.share-tools h3 small {margin-left: auto; color: var(--muted); font-weight: 400}
+.share-address, .share-cert {display: block; user-select: all}
+.share-address {color: var(--accent); font-weight: 600}
+.share-cert {font-size: 11px; color: #576279; line-height: 1.55}
+.pair-digits {
+	border-radius: 10px;
+	background: var(--wash);
+	padding: 10px 14px;
+	color: var(--accent);
+	font-size: 12px;
+	justify-content: space-between;
+}
+.pair-digits strong {
+	font: 600 23px var(--mono);
+	letter-spacing: .08em;
+	user-select: all;
+}

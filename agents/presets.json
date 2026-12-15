@@ -1,0 +1,20 @@
+[
+  {"id":"claude-agent-acp","name":"Claude ACP","protocol":"acp","command":"claude-agent-acp","args":[],"loginHint":"claude auth login","custom":false},
+  {"id":"claude","name":"Claude CLI","protocol":"cli","command":"claude","args":["-p","--safe-mode","--strict-mcp-config","--tools","","--permission-mode","dontAsk","--no-session-persistence","--disable-slash-commands","--verbose","--include-partial-messages","--output-format","stream-json"],"loginHint":"claude auth login","custom":false},
+  {"id":"codex-acp","name":"Codex ACP","protocol":"acp","command":"codex-acp","args":[],"loginHint":"codex login","custom":false},
+  {"id":"codex","name":"Codex CLI","protocol":"cli","command":"codex","args":["exec","--json","--ephemeral","-c","mcp_servers={}","--ignore-rules","--skip-git-repo-check","-s","read-only","-"],"loginHint":"codex login","custom":false},
+  {"id":"agy","name":"Antigravity CLI · ACP","protocol":"acp","command":"agy","args":["acp","--sandbox","--include-default-customizations=false","--disable-telemetry"],"loginHint":"agy acp --login","custom":false},
+  {"id":"antigravity-acp","name":"Antigravity 独立 ACP","protocol":"acp","command":"agy_acp_server","args":[],"loginHint":"配置 ~/.gemini/antigravity-acp/settings.json 中的 auth.type 或 GEMINI_API_KEY","custom":false},
+  {"id":"opencode","name":"OpenCode","protocol":"acp","command":"opencode","args":["acp"],"loginHint":"opencode auth login","custom":false},
+  {"id":"cursor-agent","name":"Cursor Agent","protocol":"acp","command":"cursor-agent","args":["acp"],"loginHint":"cursor-agent login","custom":false},
+  {"id":"pi-acp","name":"Pi ACP","protocol":"acp","command":"pi-acp","args":[],"loginHint":"pi","custom":false},
+  {"id":"dsh","name":"DeepSeek Harness","protocol":"acp","command":"dsh","args":["--profile","acp"],"loginHint":"配置 DEEPSEEK_API_KEY","custom":false},
+  {"id":"kimi","name":"Kimi Code","protocol":"acp","command":"kimi","args":["acp"],"loginHint":"kimi login","custom":false},
+  {"id":"gemini","name":"Gemini CLI","protocol":"acp","command":"gemini","args":["--acp"],"loginHint":"gemini","custom":false},
+  {"id":"grok","name":"Grok Build","protocol":"acp","command":"grok","args":["agent","stdio"],"loginHint":"grok login","custom":false},
+  {"id":"hermes","name":"Hermes","protocol":"acp","command":"hermes","args":["acp"],"loginHint":"hermes setup","custom":false},
+  {"id":"qodercli","name":"Qoder CLI","protocol":"acp","command":"qodercli","args":["--acp"],"loginHint":"qodercli","custom":false},
+  {"id":"zcode","name":"Zcode ACP","protocol":"acp","command":"zcode-acp-server","args":["server"],"loginHint":"","custom":false},
+  {"id":"mcode","name":"MiniMax Code","protocol":"acp","command":"mcode","args":["acp"],"loginHint":"mcode login","custom":false},
+  {"id":"mimo","name":"MiMo Code","protocol":"acp","command":"mimo","args":["acp"],"loginHint":"mimo","custom":false}
+]

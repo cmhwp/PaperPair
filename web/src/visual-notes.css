@@ -1,0 +1,62 @@
+.visual-notes h3 {
+	display: flex;
+	align-items: center;
+	gap: 6px;
+	color: var(--accent);
+}
+.visual-notes .targetcard blockquote {
+	max-height: min(18vh, 8em);
+}
+.visual-notes .targetcard code {
+	display: block;
+	margin-block: 7px;
+}
+.visual-notes .fileline span {
+	flex: 1;
+	min-width: 0;
+}
+.visual-notes label {
+	color: var(--ink);
+	font-weight: 600;
+}
+.visual-notes [role="status"],
+.visual-note-hint {
+	font-size: 12px;
+	color: var(--muted);
+	font-variant-numeric: tabular-nums;
+}
+.visual-notes [data-dirty] {
+	color: #94611c;
+}
+.visual-notes textarea {
+	display: block;
+	margin: 7px 0;
+	padding: 11px 12px;
+	font-size: 14px;
+	border-radius: 10px;
+}
+.visual-note-prompt {
+	display: grid;
+	grid-template-columns: minmax(0, 1fr);
+	justify-items: start;
+	gap: 9px;
+}
+.visual-note-latest {
+	white-space: pre-wrap;
+	max-height: 18vh;
+	width: 100%;
+	overflow: auto;
+	padding: 8px;
+	border-radius: 6px;
+	background: #ffffffb5;
+	color: var(--ink);
+}
+.visual-note-delete {
+	margin-left: auto;
+	color: #a43e49;
+}
+.visual-note-delete:hover:not(:disabled) {
+	color: #942f3d;
+	background: #fff4f5;
+	border-color: #ebc9ce;
+}

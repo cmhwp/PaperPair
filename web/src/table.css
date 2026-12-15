@@ -1,0 +1,93 @@
+.paper-table-scroll {
+	min-width: 0;
+	max-width: 100%;
+	overflow-x: auto;
+	overscroll-behavior-x: contain;
+	scrollbar-color: #c5cad8 transparent;
+	scrollbar-width: thin;
+}
+.paper-table-scroll:focus-visible {
+	outline: 2px solid #9a9ded;
+	outline-offset: 2px;
+}
+.paper-table-scroll + .paper-table-scroll {
+	margin-top: 1em;
+}
+.paper-table {
+	width: 100%;
+	border-spacing: 0;
+	border-block: 1.5px solid #485164;
+	color: #2a3346;
+	font: calc(13px + var(--type-delta, 0px) * .5) / 1.45
+		"Segoe UI", "Microsoft YaHei UI", sans-serif;
+	font-variant-numeric: tabular-nums;
+}
+.paper-table :is(th, td) {
+	background: white;
+	padding: .48em .68em;
+	vertical-align: middle;
+	white-space: nowrap;
+}
+.paper-table [data-wrap] {
+	white-space: normal;
+	min-width: 10em;
+	max-width: 32em;
+	overflow-wrap: anywhere;
+}
+.paper-table thead th {
+	color: #364259;
+	font-weight: 600;
+	background: #f3f5fa;
+}
+.paper-table thead th[colspan]:not([colspan="1"]) {
+	color: #434a87;
+}
+.paper-table thead [data-line] {
+	border-top: 1px solid #d3d9e5;
+}
+.paper-table tbody td {
+	border-top: 1px solid #eef0f5;
+}
+.paper-table tbody tr[data-rule] td {
+	border-color: #abb5c8;
+}
+.paper-table tbody tr:first-child td {
+	border-color: #7f8da6;
+}
+.paper-table tbody tr:hover td {
+	background: #f3f5ff;
+}
+.paper-table .katex {
+	font-size: 1.05em;
+}
+.paper-table [data-pin] {
+	position: sticky;
+	left: 0;
+	z-index: 1;
+	box-shadow: 1px 0 0 #e3e7ef;
+}
+.paper-table-note,
+.paper-table-fallback {
+	margin: 9px 0 0;
+	color: #5b6479;
+	line-height: 1.65;
+	font-size: 12.5px;
+	overflow-wrap: anywhere;
+}
+.paper-table-fallback {
+	padding: 10px 12px;
+	background: #fcf6e9;
+	color: #80551d;
+	border-radius: 8px;
+}
+@container reading (max-width: 525px) {
+	.paper-table :is(th, td) {
+		padding: .48em .56em;
+	}
+	.paper-table [data-pin] {
+		max-width: min(11em, 38cqi);
+		min-width: 6em;
+		white-space: normal;
+		overflow-wrap: anywhere;
+	}
+}

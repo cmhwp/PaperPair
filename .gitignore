@@ -1,0 +1,15 @@
+/target/
+node_modules/
+web/dist/
+*.sqlite-journal
+*.sqlite-wal
+*.sqlite-shm
+.paper-review/
+!fixtures/sample-paper/.paper-review/
+fixtures/sample-paper/.paper-review/*
+!fixtures/sample-paper/.paper-review/review.sqlite
+__pycache__/
+.p0-local/
+.pnpm-store/
+PaperPair-imports/
+fixtures/PaperPair-imports/

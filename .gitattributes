@@ -1,0 +1,3 @@
+fixtures/sample-paper/*.tex -text
+fixtures/sample-paper/sections/*.tex -text
+*.sqlite binary
