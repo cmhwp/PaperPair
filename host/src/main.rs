@@ -1,7 +1,9 @@
 mod archive;
+mod bibliography;
 mod build;
 mod files;
 mod frontmatter;
+mod git;
 mod index;
 mod jobs;
 mod lan;
@@ -58,6 +60,7 @@ struct App {
     share: Option<Arc<lan::Share>>,
     remote: bool,
     building: Arc<Mutex<()>>,
+    build_state: Arc<Mutex<Value>>,
     events: broadcast::Sender<Value>,
     host: String,
     session: String,
@@ -231,6 +234,12 @@ async fn perform(app: &App, v: Value) -> Result<Value> {
                 .as_deref()
                 .is_some_and(|id| build::stale(&project, &inventory, id)));
             if !app.remote {
+                let (citations, labels) = bibliography::scan(&project.root, &inventory)?;
+                snapshot["citations"] = json!(citations);
+                snapshot["labels"] = json!(labels);
+                snapshot["operations"] = json!(project.operations()?);
+                snapshot["autoBuild"] = json!(build::automatic(&project)?);
+                snapshot["buildState"] = app.build_state.lock().await.clone();
                 snapshot["config"] = json!(build::Config::read(&project)?);
                 snapshot["mainFiles"] = json!(inventory.mains);
                 snapshot["tree"] = json!(inventory.entries);
@@ -256,6 +265,17 @@ async fn perform(app: &App, v: Value) -> Result<Value> {
                 lan::redact(&mut snapshot["registry"]);
             }
             Ok(snapshot)
+        }
+        "git.status" | "git.diff" | "git.show" | "git.commit" => {
+            let project = app.project.clone().lock_owned().await;
+            tokio::task::spawn_blocking(move || git::action(&project.root, strval(&v, "op")?, &v))
+                .await?
+        }
+        "bib.append" => {
+            let mut p = app.project.lock().await;
+            let result = bibliography::append(&mut p, &v)?;
+            app.notify(json!({"type":"project.changed"}));
+            Ok(result)
         }
         "file.list" | "file.read" | "file.create" | "file.save" | "file.rename" | "file.delete" => {
             let mut project = app.project.lock().await;
@@ -392,19 +412,22 @@ async fn perform(app: &App, v: Value) -> Result<Value> {
         "apply" | "undo" | "reject" => {
             let id = strval(&v, "id")?;
             let mut p = app.project.lock().await;
+            let before: String =
+                p.db.query_row("SELECT state FROM proposals WHERE id=?", [id], |r| r.get(0))?;
+            let auto = build::should_build(app.remote, build::automatic(&p)?, op, &before);
+            p.change(id, op)?;
+            if auto {
+                let host = app.clone();
+                tokio::spawn(async move {
+                    let _ = compile(&host, false, true).await;
+                });
+            }
             let mut work = None;
-            if op == "apply" {
-                let state: String =
-                    p.db.query_row("SELECT state FROM proposals WHERE id=?", [id], |r| r.get(0))?;
-                p.change(id, op)?;
+            if op == "apply" && before == "pending" {
                 let last = translate::setting(&p, "translator")?
                     .or(translate::setting(&p, &format!("provider/{id}"))?);
                 let provider = app.registry.auto_translator(app.demo, last)?;
-                if state == "pending" {
-                    work = translate::changed_plan(&mut p, id)?.map(|plan| (plan, provider));
-                }
-            } else {
-                p.change(id, op)?;
+                work = translate::changed_plan(&mut p, id)?.map(|plan| (plan, provider));
             }
             drop(p);
             if let Some((plan, provider)) = work {
@@ -419,24 +442,41 @@ async fn perform(app: &App, v: Value) -> Result<Value> {
             app.notify(json!({"type":"project.changed"}));
             Ok(json!({"ok":true}))
         }
-        "build" => {
-            let _queue = app.building.lock().await;
-            let prepared = {
-                let mut project = app.project.lock().await;
-                build::prepare(&mut project, v["clean"] == true, app.python.as_deref())?
-            };
-            let result = build::run(prepared, app.python.as_deref()).await?;
-            if result["ok"] == true {
-                app.project.lock().await.db.execute(
-                    "INSERT OR REPLACE INTO settings VALUES('pdf',?)",
-                    [strval(&result, "id")?],
-                )?;
-            }
-            app.notify(json!({"type":"build.finished"}));
-            Ok(result)
-        }
+        "build" => compile(app, v["clean"] == true, false).await,
         _ => Err(anyhow!("未知操作")),
     }
+}
+async fn compile(app: &App, clean: bool, automatic: bool) -> Result<Value> {
+    let _queue = app.building.lock().await;
+    *app.build_state.lock().await = json!({"running":true,"automatic":automatic});
+    app.notify(json!({"type":"build.started"}));
+    let result = run_build(app, clean).await;
+    let state = match &result {
+        Ok(report) => {
+            let mut summary = report.clone();
+            summary.as_object_mut().unwrap().remove("inputRevisions");
+            json!({"running":false,"automatic":automatic,"result":summary})
+        }
+        Err(e) => json!({"running":false,"automatic":automatic,"error":format!("{e:#}")}),
+    };
+    *app.build_state.lock().await = state.clone();
+    app.notify(json!({"type":"build.finished","state":state}));
+    result
+}
+
+async fn run_build(app: &App, clean: bool) -> Result<Value> {
+    let prepared = {
+        let mut project = app.project.lock().await;
+        build::prepare(&mut project, clean, app.python.as_deref())?
+    };
+    let result = build::run(prepared, app.python.as_deref()).await?;
+    if result["ok"] == true {
+        app.project.lock().await.db.execute(
+            "INSERT OR REPLACE INTO settings VALUES('pdf',?)",
+            [strval(&result, "id")?],
+        )?;
+    }
+    Ok(result)
 }
 async fn pdf(State(app): State<App>) -> Result<Response, Failure> {
     let p = app.project.lock().await;
@@ -530,7 +570,10 @@ async fn events(State(app): State<App>, headers: HeaderMap, mut request: Request
                     break;
                 }
             }
-            if let Some(msg) = event {
+            if let Some(mut msg) = event {
+                if share.is_some() && msg["type"] == "build.finished" {
+                    msg = json!({"type":"build.finished"});
+                }
                 if ws
                     .send(Message::Text(msg.to_string().into()))
                     .await
@@ -617,6 +660,7 @@ async fn main() -> Result<()> {
         project: Arc::new(Mutex::new(project)),
         jobs: Default::default(),
         building: Default::default(),
+        build_state: Default::default(),
         events: broadcast::channel(128).0,
         host: host.clone(),
         session: uid(),
@@ -632,6 +676,20 @@ async fn main() -> Result<()> {
         lan::start(&mut app, &network, lan_port.unwrap_or(47832)).await?;
     }
     println!("PaperPair http://{host}/#ticket={ticket}");
+    // Never issue a login token in response to an unauthenticated HTTP request.
+    if std::io::IsTerminal::is_terminal(&std::io::stdin()) {
+        println!("在此终端输入 link 并回车，重新生成本机启动链接。");
+        let slot = app.ticket.clone();
+        std::thread::spawn(move || {
+            for line in std::io::stdin().lines().map_while(Result::ok) {
+                if line.trim() == "link" {
+                    let ticket = uid();
+                    *slot.blocking_lock() = Some((ticket.clone(), Instant::now()));
+                    println!("PaperPair http://{host}/#ticket={ticket}");
+                }
+            }
+        });
+    }
     axum::serve(listener, router(app)).await?;
     Ok(())
 }
@@ -690,6 +748,7 @@ async fn new_window(app: &App, root: &Path) -> Result<String> {
         remote: false,
         jobs: Default::default(),
         building: Default::default(),
+        build_state: Default::default(),
         events: broadcast::channel(128).0,
         host: host.clone(),
         session: uid(),

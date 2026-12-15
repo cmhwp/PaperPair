@@ -94,6 +94,14 @@ impl Config {
     }
 }
 
+pub fn automatic(p: &Project) -> Result<bool> {
+    Ok(setting(p, "autoBuild")?.as_deref() == Some("true"))
+}
+
+pub fn should_build(remote: bool, enabled: bool, op: &str, before: &str) -> bool {
+    !remote && enabled && matches!((op, before), ("apply", "pending") | ("undo", "applied"))
+}
+
 pub fn configure(p: &mut Project, v: &Value) -> Result<Config> {
     let config: Config = serde_json::from_value(v.clone()).context("主文件或编译引擎无效")?;
     ensure!(
@@ -107,6 +115,13 @@ pub fn configure(p: &mut Project, v: &Value) -> Result<Config> {
         "INSERT OR REPLACE INTO settings VALUES('mainFile',?),('engine',?)",
         [config.main_file.as_str(), strval(v, "engine")?],
     )?;
+    if let Some(auto) = v.get("autoBuild") {
+        let enabled = auto.as_bool().context("autoBuild 应为布尔值")?;
+        tx.execute(
+            "INSERT OR REPLACE INTO settings VALUES('autoBuild',?)",
+            [enabled.to_string()],
+        )?;
+    }
     tx.commit()?;
     p.main.clone_from(&config.main_file);
     p.index()?;
@@ -587,5 +602,49 @@ Package graphicx Warning: Something on input line 15.";
             assert_eq!(row["line"], line);
         }
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod auto_tests {
+    use super::*;
+    #[test]
+    fn auto_build_is_persistent_and_separate_from_cache_identity() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        fs::write(
+            dir.path().join("paper.tex"),
+            r"\documentclass{article}\begin{document}Example.\end{document}",
+        )?;
+        let mut p = Project::open(dir.path())?;
+        assert!(!automatic(&p)?);
+        let config = Config::read(&p)?;
+        let mut v = json!(config);
+        v["autoBuild"] = json!(true);
+        configure(&mut p, &v)?;
+        drop(p);
+        let mut p = Project::open(dir.path())?;
+        assert!(automatic(&p)?);
+        assert_eq!(Config::read(&p)?, config);
+        configure(&mut p, &json!(config))?;
+        assert!(automatic(&p)?);
+        v["autoBuild"] = json!(false);
+        configure(&mut p, &v)?;
+        assert!(!automatic(&p)?);
+        Ok(())
+    }
+    #[test]
+    fn trigger_only_on_local_transitions() {
+        for (op, before) in [("apply", "pending"), ("undo", "applied")] {
+            assert!(should_build(false, true, op, before));
+            assert!(!should_build(false, false, op, before));
+            assert!(!should_build(true, true, op, before));
+        }
+        for (op, before) in [
+            ("reject", "pending"),
+            ("apply", "applied"),
+            ("undo", "undone"),
+        ] {
+            assert!(!should_build(false, true, op, before));
+        }
     }
 }

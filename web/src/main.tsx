@@ -14,6 +14,8 @@ import { Toggle } from "@base-ui/react/toggle";
 import { Button } from "@base-ui/react/button";
 import { LazyMotion, MotionConfig, domAnimation } from "motion/react";
 import * as m from "motion/react-m";
+import { Versions } from "./versions";
+import { Library } from "./bibliography";
 import { Files, type Destination } from "./files";
 import { Desk } from "./desk";
 const CommandPalette = lazy(async () => ({
@@ -22,6 +24,7 @@ const CommandPalette = lazy(async () => ({
 import {
 	api,
 	post,
+	SessionExpired,
 	type Sentence,
 	type Proposal,
 	type Build,
@@ -51,16 +54,50 @@ let login: Promise<unknown> | undefined;
 function authenticate() {
 	if (!login) {
 		const ticket = new URLSearchParams(location.hash.slice(1)).get("ticket");
-		login = ticket
-			? post("/api/session", { ticket }).then(() =>
-					history.replaceState(null, "", location.pathname),
-				)
+		// Reopening a consumed link may still have a valid HttpOnly cookie.
+		login = ticket && location.protocol === "http:"
+			? post("/api/session", { ticket }).catch(() => undefined)
+				.finally(() => history.replaceState(null, "", location.pathname))
 			: Promise.resolve();
 	}
 	return login;
 }
 
+function SignIn() {
+	const [invalid, setInvalid] = useState(false);
+	useEffect(() => {
+		const changed = () => {
+			if (location.hash.startsWith("#ticket=")) location.reload();
+		};
+		window.addEventListener("hashchange", changed);
+		return () => window.removeEventListener("hashchange", changed);
+	}, []);
+	return <main className="sign-in">
+		<form onSubmit={e => {
+			e.preventDefault();
+			try {
+				const url = new URL(String(new FormData(e.currentTarget).get("link")).trim());
+				if (url.origin === location.origin && /^#ticket=[a-f\d-]{36}$/i.test(url.hash)) {
+					history.replaceState(null, "", "/" + url.hash);
+					location.reload();
+					return;
+				}
+			} catch { /* Show instructions below. */ }
+			setInvalid(true);
+		}}>
+			<strong>PaperPair · 本机工作区</strong>
+			<h1>需要启动链接</h1>
+			<p>当前浏览器没有有效会话。请粘贴宿主终端打印的完整链接，包含 #ticket= 后面的票据。</p>
+			<input type="password" name="link" aria-label="完整启动链接" placeholder={location.origin+"/#ticket=…"} required autoComplete="off"/>
+			{invalid && <p role="alert">请检查链接和端口。其他端口的链接请直接在地址栏打开。</p>}
+			<button className="primary">打开论文</button>
+			<p className="muted">票据 5 分钟内一次有效。已使用或过期时，在新版宿主终端输入 <code>link</code> 并回车。旧版宿主请重启，子项目可从原窗口重新打开。</p>
+		</form>
+	</main>;
+}
+
 function App() {
+	const [signIn, setSignIn] = useState(false);
 	const [search, setSearch] = useState(false);
 	useEffect(() => {
 		function commands(e: KeyboardEvent) {
@@ -91,8 +128,8 @@ function App() {
 		[tab, setTab] = useState("review"),
 		[drawer, setDrawer] = useState(""),
 		[collapsed, setCollapsed] = useState(false);
-	const [build, setBuild] = useState<Build>(),
-		[building, setBuilding] = useState(false),
+	const [split,setSplit]=useState(false);
+	const [manual, setBuilding] = useState(false),
 		[filter, setFilter] = useState(""),
 		[point, setPoint] = useState<Point>(),
 		[requestedId, setRequestedId] = useState(""),
@@ -159,16 +196,21 @@ function App() {
 	}
 	const [fileDirty, setFileDirty] = useState(false);
 	const [destination, setDestination] = useState<Destination>();
+	const library = useMemo(() => data?.citations ? {
+		entries: new Map(data.citations.map(c=>[c.key,c] as const).reverse()),
+		jump(file:string,line:number) {
+			setDestination({file,line});
+			setTab("files");
+		},
+	} : null,[data?.citations]);
 	const unsaved = fileDirty || Object.keys(visualDrafts).length > 0;
 	useEffect(() => {
 		setPoint(undefined);
 		setFilter("");
 		clearSelection();
-		setBuild(undefined);
 	}, [data?.config?.mainFile]);
 	useEffect(() => {
 		setPoint(undefined);
-		setBuild(undefined);
 	}, [data?.config?.engine]);
 	useEffect(() => {
 		if (data?.pdfStale) setPoint(undefined);
@@ -212,7 +254,7 @@ function App() {
 					buildId: data?.pdf,
 				}),
 			);
-			setTab("pdf");
+			if(!split || tab!=="review") setTab("pdf");
 		} catch (e) {
 			setError(String(e));
 		}
@@ -293,8 +335,8 @@ function App() {
 		authenticate()
 			.then(refresh)
 			.then(connect)
-			.catch((e) =>
-				setError(
+			.catch((e) => e instanceof SessionExpired && location.protocol === "http:" ?
+				setSignIn(true) : setError(
 					(location.protocol === "https:"
 						? "无法打开共享项目，请检查主机连接。 "
 						: "打开失败，请使用宿主终端打印的启动链接。 ") + e,
@@ -312,9 +354,8 @@ function App() {
 		setError("");
 		try {
 			const result = await api<Build>("build", {clean});
-			setBuild(result);
 			if (result.ok) setPoint(undefined);
-			setTab("pdf");
+			if(!split || tab!=="review") setTab("pdf");
 			await refresh();
 		} catch (e) {
 			setError(String(e));
@@ -476,8 +517,33 @@ function App() {
 				receipt.target.byteStart +
 					new TextEncoder().encode(receipt.reply.replacementTex).length
 		);
+	const state = data?.buildState;
+	const building = manual || !!state?.running;
+	const build =
+		state?.result?.config.mainFile === data?.config?.mainFile &&
+		state?.result?.config.engine === data?.config?.engine
+			? state?.result
+			: undefined;
 	const working = data?.tasks.some((t) => t.status === "running") || false;
 	const wholeActive = hasWholeTask(data?.whole);
+	useEffect(() => setPoint(undefined), [data?.pdf]);
+	const viewer = data?.pdf ? (
+		<PdfPage
+			id={data.pdf}
+			point={point}
+			rows={data.rows}
+			report={setError}
+			onSelect={showSource}
+		/>
+	) : (
+		<div className="empty">
+			{data?.lan ? "请在主机上排版后查看预览。" : "点击「排版 PDF」生成预览。"}
+		</div>
+	);
+	const failure = state?.error || (build && !build.ok
+		? build.diagnostics.find(d => d.severity === "Error")?.message || "排版失败"
+		: "");
+	if (signIn) return <SignIn/>;
 	return (
 		<>
 			<header className="topbar">
@@ -614,11 +680,13 @@ function App() {
 							/>
 						</Suspense>
 					)}
+					<Library.Provider value={library}>
 					<Desk hidden={tab !== "review" && tab !== "files"} collapsed={collapsed}>
 						<>
 						{data.config && <Files data={data} active={tab==="files"} jump={destination}
 							refresh={refresh} report={setError} setUnsaved={setFileDirty}/>}
 						<Reader
+							split={split} togglePdf={()=>setSplit(v=>!v)}
 							data={data}
 							visualId={visualId}
 							visualDrafts={visualDrafts}
@@ -637,6 +705,15 @@ function App() {
 							}
 							working={working || wholeActive}
 						/>
+						{split && tab==="review" && <section className="inline-pdf" aria-label="同屏 PDF 预览">
+							{failure ? <button className="risk" onClick={()=>setTab("pdf")}>
+								排版失败{data.pdf && "，保留上次成功的 PDF"} · {failure} · 查看诊断
+							</button> : <div className="split-status" role="status">
+								{building ? "正在排版…" : data.pdfStale ? "项目已变化，重新排版后可定位" :
+									data.pdf ? (build?.cache.reused ? "增量编译成功" : "最新 PDF") : "PDF 预览"}
+							</div>}
+							{viewer}
+						</section>}
 						</>
 						<aside className="rail" aria-label="AI 工作台">
 							<div className="railhead">
@@ -774,6 +851,7 @@ function App() {
 							</div>
 						</aside>
 					</Desk>
+					</Library.Provider>
 					{tab === "agents" && !data.lan && (
 						<main className="other">
 							<AgentSettings
@@ -785,7 +863,7 @@ function App() {
 					)}
 					{tab === "changes" && (
 						<main className="other records">
-							<h1>修改记录</h1>
+							<Versions data={data}>
 							{!data.history.length && (
 								<p className="empty">还没有修改记录。</p>
 							)}
@@ -836,6 +914,7 @@ function App() {
 									)}
 								</article>
 							))}
+							</Versions>
 						</main>
 					)}
 					{tab === "pdf" && (
@@ -847,6 +926,7 @@ function App() {
 									<button onClick={()=>compile(true)} disabled={building}>清理缓存重编</button>
 								</div>}
 								{data.pdfStale && <p className="risk">项目已变化，重新排版后可使用 SyncTeX 定位。</p>}
+								{state?.error && <p className="risk">{state.error}</p>}
 								<h3>定位上下文</h3>
 								{rows.length ? (
 									<>
@@ -892,20 +972,7 @@ function App() {
 									</div>
 								)}
 							</section>
-							{data.pdf ? (
-								<PdfPage
-									key={data.pdf + JSON.stringify(point)}
-									id={data.pdf}
-									point={point}
-									rows={data.rows}
-									report={setError}
-									onSelect={showSource}
-								/>
-							) : (
-								<div className="empty">
-									{data.lan ? "请在主机上排版后查看预览。" : "点击「排版 PDF」生成预览。"}
-								</div>
-							)}
+							{viewer}
 						</main>
 					)}
 					<footer>
@@ -913,6 +980,8 @@ function App() {
 							<i className="statuslight" />
 							{data.lan ? "局域网工作区" : data.demo ? "演示工作区" : "本机工作区"}
 						</span>
+						{state?.automatic && (state.running ? <span>自动排版中…</span> :
+							failure ? <button className="risk" onClick={()=>setTab("pdf")}>自动排版失败 · 查看诊断</button> : null)}
 						{data.whole && (
 							<WholeStatus
 								task={data.whole}

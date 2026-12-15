@@ -172,3 +172,27 @@
 	.topbar .toolbar, .topbar .identity { gap: 1px }
 }
 
+
+.file-tree .add-bib { color: var(--accent); border: 1px dashed #c9cbea; margin-bottom: 10px; font-size: 12px }
+.citation { color: var(--accent); border-bottom: 1px dotted currentColor; cursor: pointer }
+.citation[data-missing=true] { color: #b64627; background: #fff2e7 }
+.citation-card, .completions, .sign-in form {
+	background: white;
+	border: 1px solid var(--line);
+	box-shadow: 0 10px 32px #1d244222;
+	border-radius: 12px;
+	overflow-wrap: anywhere;
+}
+.citation-card { padding: 16px; width: min(348px,90vw); max-height: min(55vh,var(--available-height)); overflow: auto; font-size: 13px; line-height: 1.6 }
+.citation-card h2 { margin: 5px 0; font-size: 16px }
+.citation-card small { color: var(--muted); display: block; font: 12px var(--mono) }
+.citation-card button { margin-top: 10px; color: var(--accent); width: 100% }
+.completions { position: absolute; width: min(100%,360px); overflow: auto; z-index: 2; padding: 4px; border-radius: 8px }
+.completions [role=option] { cursor: pointer; padding: 4px 8px; line-height: 19px; border-radius: 5px }
+.completions [role=option]:hover { background: var(--wash) }
+.completions [aria-selected=true] { background: #e9eafd; color: var(--accent) }
+.completions span { display: block; color: var(--muted); font: 12px/18px system-ui; overflow: hidden; white-space: nowrap; text-overflow: ellipsis }
+.sign-in { display: grid; flex: 1; place-items: center; overflow: auto }
+.sign-in form { display: grid; gap: 16px; padding: 32px; width: min(450px,92vw); line-height: 1.65 }
+.sign-in strong { color: var(--accent) }
+.sign-in input { width: 100% }

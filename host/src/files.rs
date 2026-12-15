@@ -30,7 +30,7 @@ pub fn validate(name: &str) -> Result<()> {
 }
 
 #[cfg(windows)]
-fn check_handle(file: &File, expected: &Path) -> Result<()> {
+pub(crate) fn check_handle(file: &File, expected: &Path) -> Result<()> {
     use std::os::windows::{ffi::OsStringExt, io::AsRawHandle};
     use windows_sys::Win32::Storage::FileSystem::{
         GetFileInformationByHandle, GetFinalPathNameByHandleW, BY_HANDLE_FILE_INFORMATION,
@@ -63,7 +63,7 @@ fn check_handle(file: &File, expected: &Path) -> Result<()> {
 }
 
 #[cfg(unix)]
-fn check_handle(file: &File, expected: &Path) -> Result<()> {
+pub(crate) fn check_handle(file: &File, expected: &Path) -> Result<()> {
     use std::os::unix::fs::MetadataExt;
     let meta = file.metadata()?;
     let actual = fs::symlink_metadata(expected)?;

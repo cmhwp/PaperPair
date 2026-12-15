@@ -266,6 +266,7 @@ function AlignedPair({
 	);
 }
 export function Reader({
+	split,togglePdf,
 	data,
 	visualId,
 	visualDrafts,
@@ -278,6 +279,8 @@ export function Reader({
 	providerName,
 	working,
 }: {
+	split:boolean;
+	togglePdf:()=>void;
 	data: Snapshot;
 	visualId: string;
 	visualDrafts: Record<string, VisualNote>;
@@ -318,6 +321,10 @@ export function Reader({
 					<span>{sections.size} 节</span>
 				</div>
 				<div className="reader-tools">
+					<button className="tool-trigger split-toggle" aria-label="同屏 PDF" title="同屏 PDF"
+						aria-pressed={split} onClick={togglePdf}>
+						<Icon name="pdf"/><span>同屏 PDF</span>
+					</button>
 					<ChoiceMenu
 						label="跳转章节"
 						caption="章节"

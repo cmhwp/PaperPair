@@ -1,6 +1,7 @@
 import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { BookOpen, Braces, File, FileCode2, FilePlus2, Folder, Image, PanelLeft, Pencil, RefreshCw, Save, Trash2, Upload } from "lucide-react";
 import { api, type ProjectFile, type Snapshot } from "./protocol";
+import { BibForm, complete } from "./bibliography";
 import "./files.css";
 
 type Document = {source: string | null; revision: string; size: number};
@@ -33,13 +34,34 @@ function highlight(line:string) {
 }
 
 const height = 23;
-function Editor({path,value,jump,change,save,busy}:{
+function Editor({path,value,jump,change,save,busy,data}:{
+	data:Snapshot;
 	path:string; value:string; jump?: Destination; change:(s:string)=>void; save:()=>void; busy:boolean;
 }) {
 	const input=useRef<HTMLTextAreaElement>(null);
 	const lines=useMemo(()=>value.split("\n"),[value]);
 	const [scroll,setScroll]=useState({x:0,y:0});
 	const [row,setRow]=useState(1);
+	const [cursor,setCursor]=useState(-1);
+	const [index,setIndex]=useState(0);
+	const menu=useMemo(()=>/\.tex$/i.test(path) ? complete(value,cursor,data) : undefined,[path,value,cursor,data]);
+	const choice=menu ? Math.min(index,menu.options.length-1) : 0;
+	const list=useRef<HTMLDivElement>(null);
+	useLayoutEffect(()=>{
+		list.current?.children[choice]?.scrollIntoView({block:"nearest"});
+	},[choice]);
+	function accept(key:string) {
+		if(!menu || busy) return;
+		const next=value[menu.end];
+		const suffix=next==="}" || next==="," ? "" : "}";
+		const insert=key+suffix;
+		change(value.slice(0,menu.from)+insert+value.slice(menu.end));
+		setCursor(-1);
+		const pos=menu.from+insert.length+(next==="}" ? 1 : 0);
+		requestAnimationFrame(()=>input.current?.setSelectionRange(pos,pos));
+	}
+	const top=(menu?.row??1)*height+12-scroll.y;
+	const below=top+210<=(input.current?.clientHeight??0);
 	const first=Math.max(0,Math.floor(scroll.y/height)-4);
 	const count=Math.ceil(window.innerHeight/height)+10;
 	useLayoutEffect(()=>{
@@ -68,15 +90,39 @@ function Editor({path,value,jump,change,save,busy}:{
 						<div key={i} data-active={row===first+i+1}>{highlight(s)}</div>)}
 				</div>
 				<textarea ref={input} aria-label="全文件源码" spellCheck={false} wrap="off" autoComplete="off"
-					value={value} readOnly={busy} onChange={e=>change(e.target.value)}
+					value={value} readOnly={busy} onChange={e=>{
+						change(e.target.value);
+						setIndex(0);
+						setCursor(e.target.selectionStart);
+					}} onBlur={()=>setCursor(-1)} onPointerDown={()=>setCursor(-1)}
+					aria-controls={menu?"completions":undefined} aria-autocomplete="list"
+					aria-activedescendant={menu?"suggestion-"+choice:undefined}
 					onScroll={e=>setScroll({x:e.currentTarget.scrollLeft,y:e.currentTarget.scrollTop})}
 					onSelect={e=>setRow(e.currentTarget.value.slice(0,e.currentTarget.selectionStart).split("\n").length)}
 					onKeyDown={e=>{
+						if(e.nativeEvent.isComposing) return;
+						if(menu && ["ArrowDown","ArrowUp","Enter","Tab","Escape"].includes(e.key)) {
+							e.preventDefault();
+							if(e.key==="Escape") setCursor(-1);
+							else if(e.key==="Enter" || e.key==="Tab") accept(menu.options[choice].key);
+							else setIndex((choice+(e.key==="ArrowUp"?-1:1)+menu.options.length)%menu.options.length);
+							return;
+						}
+						if(["ArrowLeft","ArrowRight","End","Home","PageDown","PageUp"].includes(e.key)) setCursor(-1);
 						if ((e.ctrlKey||e.metaKey) && e.key.toLowerCase()==="s") {
 							e.preventDefault();
 							if(!busy) save();
 						}
 					}}/>
+				{menu && <div className="completions" role="listbox" id="completions" ref={list}
+					style={{left:"clamp(0px, calc("+menu.column+"ch - "+scroll.x+"px), max(0px, 100% - 360px))",
+						top:below ? top : undefined, bottom:below ? undefined : Math.max(0,(input.current?.clientHeight??0)-top+height),
+						maxHeight:Math.min(204,below ? 204 : Math.max(48,top-height))}}>
+					{menu.options.map((item,i)=><div key={i} role="option" id={"suggestion-"+i} aria-selected={choice===i}
+						onMouseDown={e=>e.preventDefault()} onClick={()=>accept(item.key)}>
+						<b>{item.key}</b><span>{item.detail}</span>
+					</div>)}
+				</div>}
 			</div>
 		</div>
 		<div className="code-status"><span>第 {row} 行 / 共 {lines.length} 行</span><span>UTF-8　 Ctrl + S 保存</span></div>
@@ -94,6 +140,7 @@ export function Files({data,active,jump,refresh,report,setUnsaved}:{
 	const doc=drafts[path];
 	const [collapsed,setCollapsed]=useState(window.innerWidth<950);
 	const [mode,setMode]=useState<"create"|"rename"|"delete"|"upload">();
+	const [bib,setBib]=useState(false);
 	const [name,setName]=useState("");
 	const [upload,setUpload]=useState<File>();
 	const [busy,setBusy]=useState(false);
@@ -230,6 +277,14 @@ export function Files({data,active,jump,refresh,report,setUnsaved}:{
 		<div className="file-panes">
 			<div ref={treeRef} className="file-tree" hidden={collapsed}>
 				<h3>项目文件 <small>{data.tree?.length}</small></h3>
+				<button className="add-bib" disabled={busy} onClick={()=>setBib(true)}><BookOpen size={16}/>粘贴 BibTeX 添加文献</button>
+				{active && bib && <BibForm data={data} initial={path} dirty={file=>dirty(drafts[file])}
+					close={()=>setBib(false)} added={(file,line)=>{
+						setBib(false);
+						setDrafts(prev=>{const next={...prev};delete next[file];return next;});
+						select(file,{file,line});
+						refresh().catch(e=>report(String(e)));
+					}}/>}
 				{branch(entries)}
 			</div>
 			<section className="source-panel">
@@ -242,7 +297,7 @@ export function Files({data,active,jump,refresh,report,setUnsaved}:{
 				</div>
 				{!doc ? <p className="empty">读取中…</p> : doc.source===null ?
 					<p className="empty">{current && labels[current.kind]} · {Math.ceil(doc.size/1024)} KiB<br/>仅可编辑 4 MiB 以内的 UTF-8 源码文件。</p> :
-					<Editor key={path} path={path} value={doc.value} save={save} busy={busy} jump={destination}
+					<Editor data={data} key={path} path={path} value={doc.value} save={save} busy={busy} jump={destination}
 						change={value=>setDrafts(prev=>({...prev,[path]:{...doc,value}}))}/>}
 			</section>
 		</div>

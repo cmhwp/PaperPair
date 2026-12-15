@@ -20,6 +20,7 @@ export function ProjectTools({
 }) {
 	const [path, setPath] = useState("");
 	const [progress, setProgress] = useState("");
+	const [savingAuto,setSavingAuto]=useState<boolean>();
 	const [notice, setNotice] = useState("");
 	const busy = !!progress;
 	const closed = useRef(false);
@@ -50,17 +51,19 @@ export function ProjectTools({
 			setProgress("");
 		}
 	}
-	async function configure(mainFile: string, engine: string) {
+	async function configure(mainFile: string, engine: string, autoBuild=data.autoBuild) {
+		setSavingAuto(autoBuild);
 		setProgress("正在应用编译设置…");
 		setNotice("");
 		report("");
 		try {
-			await api("configure", {mainFile, engine});
+			await api("configure", {mainFile, engine, autoBuild});
 			await refresh();
 			setNotice("编译设置已保存");
 		} catch (e) {
 			report(String(e));
 		} finally {
+			setSavingAuto(undefined);
 			setProgress("");
 		}
 	}
@@ -96,6 +99,11 @@ export function ProjectTools({
 									<option value="xelatex">XeLaTeX</option>
 									<option value="lualatex">LuaLaTeX</option>
 								</select>
+							</label>
+							<label className="auto-build">
+								<input type="checkbox" checked={savingAuto ?? !!data.autoBuild} disabled={busy}
+									onChange={e=>configure(data.config!.mainFile,data.config!.engine,e.target.checked)}/>
+								本机接受改稿或撤销后自动排版
 							</label>
 						</section>
 					)}
@@ -204,6 +212,9 @@ export function PdfPage({
 	const [retry, setRetry] = useState(0);
 	const [match, setMatch] = useState<SourceMatch>();
 	const [locating, setLocating] = useState(false);
+	useLayoutEffect(()=>{
+		if(point) setPage(point.page);
+	},[point]);
 	const lookup = useRef(0);
 	const scroll = useRef<HTMLDivElement>(null);
 	const image = useRef<HTMLImageElement>(null);
@@ -222,7 +233,10 @@ export function PdfPage({
 				if (active) setInfo(v);
 			})
 			.catch((e) => {
-				if (active) setLoadError(String(e));
+				if (!active) return;
+				// A shorter revision may no longer have the current page.
+				if (page > 1 && String(e).includes("页码超过 PDF 范围")) setPage(1);
+				else setLoadError(String(e));
 			});
 		return () => {
 			active = false;

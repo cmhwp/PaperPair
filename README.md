@@ -63,6 +63,7 @@
   - 公式：内置本机打包的 **KaTeX** 渲染中英文行内与独立公式，无需联网加载外部资源。
 - **图表与公式独立批注**：支持对每张图、表、独立公式、摘要和关键词保存独立批注（最多 8000 字），优先绑定文件内唯一 `\label`，移动正文不丢失。
 - **高效导航**：`Ctrl+K` 本机全文检索（中英文正文、章节、文件与快捷操作）、章节目录、逐句阅读、可拖拽分隔条与字号/行距调节。
+- **悬停查看文献**：本机在正文、图注的 `\cite`、`\citep`、`\citet` 上逐个查看 key 的标题、作者、年份、出处和 DOI。橙色提示未定义引用。点击卡片中的文件名可直接打开 `.bib` 并定位条目。
 
 ### 2. 单句 / 连续多句 / 整段 AI 审读与事务写回
 - **灵活选区**：点选单句、点击段头「选整段」、或按住 `Shift` 点击同段另一句扩展连续范围；右侧 AI 工作台可一键在「当前句」与「整段」间切换，并在发送前展示精确源文件、行号与 UTF-8 / UTF-16 字节区间。
@@ -86,14 +87,22 @@
 
 ### 5. 项目文件树、全文件源码编辑与多引擎增量编译
 - **文件树与源码编辑器**（顶栏「文件与源码」）：支持展开子目录、新建 `.tex`/`.bib`、重命名、安全删除、上传单张插图资源（PNG/JPEG/PDF/EPS/SVG，≤ 16 MiB），以及带行号和语法高亮的全文件编辑（可直接修改导言区、宏、复杂表格和 `refs.bib`，支持 `Ctrl+S` 原子保存与 409 冲突检测）。
+- **引用与标签补全**：在 `.tex` 中输入 `\cite{`、`\ref{` 或 `\eqref{`，按 key、标题或标签上下文筛选，用 ↑ / ↓ 选择、Enter 或 Tab 插入、Esc 关闭。多篇引用可以在逗号后继续补全。文件树的「粘贴 BibTeX 添加文献」支持向选定的 `.bib` 原子追加单条记录，校验语法、项目内重复 key 和文件版本。
 - **多主文件与三引擎切换**：递归识别含 `\documentclass` 的候选主 `.tex`（支持子目录主文件），项目设置支持切换 **`pdfLaTeX` / `XeLaTeX` / `LuaLaTeX`**。
 - **增量编译缓存与结构化诊断**：
   - 复用 `paperpair-builds/<项目摘要>/work` 增量同步变动文件并保留 `.aux`/`.bbl`（实测示例论文二次无修改编译可由 ~30s 降至 **2.3–4.0s**），支持「清理缓存重编」；
   - 结构化展示 `Error` / `Warning`（含 `Overfull \hbox` 等），点击直接跳转至对应源码文件与行号；编译失败时保留上一份成功 PDF；支持 **SyncTeX** 源码 ↔ PDF 双向定位。
+- **同屏 PDF**：在双语审读工具栏打开「同屏 PDF」。宽屏左右对照，窄屏上下排列，保留翻页、缩放、SyncTeX 双向跳转和 AI 工作台折叠。首次预览请点「排版 PDF」。
+- **可选自动排版**：在「论文项目 → 编译设置」启用「本机接受改稿或撤销后自动排版」。默认关闭，按项目保存。本机写回和撤销成功后使用现有缓存后台排版，失败时仍可查看上一份 PDF 和错误诊断。
 
 ### 6. Overleaf 源码交换与个人局域网跨设备访问
 - **Overleaf ZIP 导入与干净导出**：支持上传源码 ZIP（≤ 32 MiB 压缩 / ≤ 128 MiB 解压 / 2048 文件，拦截路径穿越、符号链接与加密条目）创建新项目；一键导出干净源码 ZIP（自动剔除 `.paper-review/`、隐藏目录、凭据文件与生成的主 PDF）及最新成功 PDF。
 - **个人局域网安全访问**：可选启用 `-Lan` 监听指定私网网卡（临时自签 HTTPS + WSS + SHA-256 指纹核对 + 5 分钟一次性 8 位配对码），支持平板/另一台电脑协同审读、翻译与批注，同时严格限定高危操作仅限主机本机执行。
+
+### 7. 审读改稿与 Git 版本时间线
+- 「修改记录 → 审读改稿记录」按时间展示最近的接受与撤销操作，以及建议原文、Diff 和处理状态。没有 Git 仓库也可使用。
+- 打开已在本地克隆的 Overleaf Git Sync 或 GitHub 论文仓库，在「Git 版本时间线」查看分支、论文文件变更、单文件 Diff、最近 30 次提交及其变更摘要。外部修改后点击「刷新状态」。
+- 勾选文件并填写提交信息后，「创建本地提交」提交这些文件的**完整磁盘版本**。请先保存草稿。未勾选的暂存内容保留。若同一文件同时有暂存和未暂存的修改，需先在 Git 客户端确认版本。拉取与推送均由用户在外部 Git 客户端完成。
 
 ---
 
@@ -107,6 +116,7 @@
 | 运行隔离 | Python 3.12+、`pywin32`、`certifi` | Windows 低完整性写隔离与 Agent 适配 |
 | LaTeX 排版 | TeX Live（`latexmk`、`pdflatex` / `xelatex` / `lualatex`、`bibtex`、`synctex`） | 编译 PDF 与双向定位 |
 | PDF 预览 | Poppler（`pdfinfo`、`pdftoppm` 位于 `PATH`） | PDF 分页渲染与 PDF 插图预览 |
+| 版本管理（可选） | Git CLI，已配置 `user.name` 和 `user.email` | 使用本地 Git 面板。支持项目根目录有独立 `.git/` 的普通仓库 |
 | E2E 验收（可选） | `playwright`、`psutil`、Microsoft Edge | 运行自动化浏览器与进程树回归 |
 
 安装 Python 依赖：
@@ -132,6 +142,7 @@ python -m pip install pywin32 certifi playwright psutil
 
 打开终端打印的完整 `http://127.0.0.1:47831/#ticket=...` 链接即可使用：
 - 启动票据 5 分钟内一次有效，首次认证后同浏览器可自由刷新或新开标签页；
+- 遇到 `401` 时，可在提示页粘贴该端口的完整启动链接。原票据失效时，在运行宿主的交互终端输入 `link` 并回车可重新签发主项目链接。旧版宿主需重启，子项目可从主窗口重新打开；
 - 默认端口 `47831`，传入 `-Port 0` 可自动分配空闲端口；
 - 自定义导入库目录可用 `-Library 'D:\PaperPair-imports'`，自定义受信任 CA 证书包可用 `-AgentCAFile 'D:\certs\trusted-roots.pem'`；
 - 已构建二进制也可直接执行 `.\target\debug\paperpair.exe --demo`。
@@ -169,6 +180,8 @@ PaperPair/
 │   └── src/
 │       ├── main.rs        # HTTP/WS 路由、会话鉴权与操作分派
 │       ├── index.rs       # 多文件 LaTeX 扫描与精确 UTF-8/UTF-16 区间索引
+│       ├── bibliography.rs # BibTeX 与 LaTeX 标签索引、校验追加
+│       ├── git.rs          # 本机 Git 变更、历史、Diff 与选择性提交
 │       ├── frontmatter.rs # 标题、分级章节、摘要与静态宏解析
 │       ├── visual.rs      # 图/表/独立公式提取与源码锚定
 │       ├── visual_notes.rs# 图表批注存储与版本冲突检测
@@ -184,7 +197,7 @@ PaperPair/
 │       ├── sync.rs        # SyncTeX 双向定位与 PDF 分页渲染
 │       ├── archive.rs     # Overleaf 源码 ZIP 安全导入与干净导出
 │       ├── lan.rs         # 个人局域网临时自签 TLS 与 8 位配对码管理
-│       └── tests.rs       # Rust 单元测试套件（38 项）
+│       └── tests.rs       # 跨模块回归测试（各模块另含单元测试）
 ├── web/                   # React 19 + TypeScript + Vite 前端（Base UI / KaTeX / Motion / Lucide）
 ├── agents/                # Windows 写隔离启动器、ACP/CLI 驱动、Codex 配置桥与 18 个预设
 ├── fixtures/sample-paper/ # 含公式、引用、重复句与 Dataset A 示例的多文件测试论文
@@ -203,8 +216,11 @@ PaperPair/
 | **外部编辑冲突与崩溃损坏** | 同一项目使用独占文件锁 + 串行写队列；写回/保存/撤销前重读校验 `revision` 与内容摘要，不符即报 **HTTP 409**；先落盘待写日志再 `ReplaceFileW` 原子替换，启动自动恢复中断事务。 |
 | **恶意 TeX / ZIP 输入** | 锁定 `latexmk -norc`，显式传入 `-no-parse-first-line`、`-no-shell-escape`、`openin_any=p`、`openout_any=p`，不复制外部 `.latexmkrc`；LuaLaTeX 在 Windows 上以低完整性 Job 运行并处理首行 `%&` 指令；ZIP 与文件树拒绝路径穿越、符号链接、设备名与超限条目。 |
 | **本机与局域网边界** | 本机严格校验 `Host`、`Origin`、一次性启动票据与 `HttpOnly; SameSite=Strict` Cookie；局域网配对设备**不可**操作文件树/全文件读写/上传/编译设置/导入/打开其他目录/排版及管理 Agent。 |
+| **文献与 Git** | 文献索引、追加、Git 面板、提交和自动排版设置仅在本机开放。局域网接受与撤销不会触发排版。Git 仅操作当前仓库，自动将 `.paper-review/` 追加到 `.git/info/exclude`，不改 `.gitignore`。提交前核对论文文件白名单，使用临时索引隔离原暂存区。 |
 
 > **注意**：禁用 shell escape 不能保证任意 TeX 或 Lua 代码绝对安全，请仅编译可信来源的论文工程。
+
+> Git 面板适用于可信的普通本地仓库，不向上查找父仓库，不支持 `.git` 指向外部的工作树。面板禁用 Git 钩子、外部差异工具、清理过滤器和提交签名。需要 LFS、签名或团队钩子的项目请使用外部 Git 客户端。排除规则不会取消既有跟踪，已入库的审读文件需另行清理。
 
 ---
 
@@ -239,11 +255,13 @@ PaperPair/
 
 | 类别 | `op` / 路由 | 说明 |
 |---|---|---|
-| 项目与快照 | `snapshot` / `openProject` / `configure` | 获取双语索引、文件树、主文件/引擎配置；切换项目或设置 `mainFile` 与 `engine`（`pdflatex` / `xelatex` / `lualatex`） |
+| 项目与快照 | `snapshot` / `openProject` / `configure` | 获取双语索引、文件树、主文件/引擎配置；切换项目或设置 `mainFile` 与 `engine`（`pdflatex` / `xelatex` / `lualatex`），可选 `autoBuild` 布尔值 |
 | 选区与 AI 审读 | `selection` / `review` / `edit` / `job` / `cancel` | 支持 `sentence`、`block`、`range` 粒度与 `action: "explain" \| "rewrite"` |
 | 建议与撤销 | `apply` / `reject` / `undo` / `note` | 事务写回、冲突保护、幂等应用/撤销与人工译文/批注保存 |
 | 翻译与术语表 | `translate` / `glossary` / `chooseTranslation` | 章节/全文翻译、断点续译、术语表维护与人工/机器译文切换 |
 | 文件树与上传 | `file.list` / `file.read` / `file.create` / `file.save` / `file.rename` / `file.delete` / `POST /api/upload?path=...` | 项目内全文件读写管理与单张插图资源上传 |
+| 文献与标签 | `snapshot` 的 `citations` / `labels`、`bib.append` | 扫描项目内 `.bib`、`.tex`，优先显示 `\bibliography` / `\addbibresource` 声明的文献库。追加传 `path`、`revision`、`entry`（单条 ≤ 128 KiB） |
+| 版本管理 | `git.status` / `git.diff` / `git.show` / `git.commit` | 查看状态、指定 `path` 的工作区差异、指定 `hash` 的历史摘要。提交传 `paths` 与 `message`，不推送 |
 | 排版与预览 | `build` / `syncForward` / `syncBackward` / `pdfPage` / `GET /api/pdf` | 增量编译（可传 `clean: true`）、SyncTeX 双向定位与 PDF 下载 |
 | ZIP 交换 | `POST /api/import` / `GET /api/export` | Overleaf 源码 ZIP 导入与干净源码包导出 |
 
@@ -256,7 +274,7 @@ PaperPair/
 ```powershell
 $env:Path = "$env:USERPROFILE\.cargo\bin;$env:Path"
 
-# 1. 前端与 Rust 构建、静态检查及 38 项单元测试
+# 1. 前端与 Rust 构建、静态检查及 47 项单元测试
 npm.cmd --prefix web run build
 cargo test --locked
 cargo clippy --all-targets -- -D warnings
@@ -265,7 +283,8 @@ cargo build --locked
 # 2. 核心浏览器与安全回归（基于 Playwright + Edge）
 python scripts/e2e.py                                     # P0 选句、改写、冲突、撤销、排版与回退
 python scripts/files_e2e.py                               # 文件树增删改、插图上传、多主文件、三引擎增量编译与诊断跳转
-python scripts/range_e2e.py --screenshots docs/screenshots# 连续多句/整段选区、解释模式与多尺寸工作台布局
+python scripts/versions_e2e.py                            # 401 恢复、文献补全、同屏 PDF、自动重编、Git 时间线和提交
+python scripts/range_e2e.py --screenshots docs/screenshots # 连续多句/整段选区、解释模式与多尺寸工作台布局
 python scripts/registry_e2e.py                            # 本地 Agent 注册表、自定义 CLI/ACP、DPAPI 密钥与干净 ZIP
 python scripts/whole_e2e.py --screenshots .p0-local/whole # 全文翻译、暂停/断点续译与失败回滚
 python scripts/visual_e2e.py                              # 标题、表格、插图、KaTeX 公式与图表批注
@@ -298,10 +317,11 @@ python scripts/lan_e2e.py --lan 192.168.1.20/24
 - [x] **P0**：Rust 统一本地宿主、多文件 LaTeX 索引、单句 AI 改稿、护栏校验、事务写回与撤销、`latexmk` 编译、Windows 低完整性写隔离
 - [x] **P1**：章节与全文断点续译、项目术语表、SyncTeX 双向定位、Overleaf 源码 ZIP 导入导出、本机 Agent 注册表与自定义 CLI、整段/多句选区与常驻右侧工作台、图表公式渲染与批注
 - [x] **Overleaf 核心体验补齐（第一期）**：多主文件自动发现与切换、`pdfLaTeX / XeLaTeX / LuaLaTeX` 切换、增量编译缓存与结构化诊断跳转、项目文件树与全文件源码编辑器、单张插图上传、个人局域网 HTTPS/WSS 配对访问
+- [x] **Overleaf 核心体验补齐（第二期）**
+  - [x] 参考文献 `.bib` 解析、`\cite` 悬停文献卡片、引用与标签补全、BibTeX 追加
+  - [x] 双语与 PDF 同屏分栏预览、接受改稿与撤销后自动增量重编
+  - [x] 内置 Git 状态与版本时间线对比、选择性本地提交（适用于已克隆的 Overleaf Git Sync / GitHub 仓库）
 - [ ] **下一阶段规划**：
-  - 参考文献 `.bib` 解析（`\cite` 悬停文献卡片与自动补全）
-  - 正文/双语与 PDF 同屏分栏预览 + 接受改稿后自动重编
-  - 内置 Git 状态与版本时间线对比（无缝对接 Overleaf Git Sync / GitHub）
   - Tauri 2 一键桌面安装包、公网加密 WSS 中继与纯 PDF 双语阅读模式
 
 ---

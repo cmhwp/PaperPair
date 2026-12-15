@@ -98,10 +98,21 @@ export type Config = {
 	mainFile: string;
 	engine: "pdflatex" | "xelatex" | "lualatex";
 };
+export type Citation = {
+	key: string; entryType: string; title: string; author: string; year: string;
+	venue: string; doi: string; file: string; line: number;
+};
+export type Label = {
+	key: string; kind: "section"|"figure"|"table"|"equation"; context: string; file: string; line: number;
+};
 export type Snapshot = {
+	citations?: Citation[];
+	labels?: Label[];
 	tree?: ProjectFile[];
 	mainFiles?: string[];
 	config?: Config;
+	autoBuild?: boolean;
+	buildState?: {running:boolean; automatic:boolean; result?:Build; error?:string} | null;
 	pdfStale: boolean;
 	visualNotes?: Record<string, VisualNote>;
 	frontMatter?: {
@@ -122,6 +133,7 @@ export type Snapshot = {
 	files: string[];
 	pdf: string | null;
 	history: Proposal[];
+	operations?: {file:string;direction:"apply"|"undo";time:string|null}[];
 	warnings: string[];
 	project: string;
 	demo: boolean;
@@ -142,6 +154,8 @@ export type Job = {
 	proposal?: Proposal;
 };
 
+export class SessionExpired extends Error {}
+
 export async function post<T>(url: string, body: unknown): Promise<T> {
 	const res = await fetch(url, {
 		method: "POST",
@@ -149,12 +163,10 @@ export async function post<T>(url: string, body: unknown): Promise<T> {
 		body: JSON.stringify(body),
 	});
 	if (!res.ok) {
-		if (
-			res.status === 401 &&
-			url === "/api/action" &&
-			location.protocol === "https:"
-		)
-			location.reload();
+		if (res.status === 401 && url === "/api/action") {
+			if (location.protocol === "https:") location.reload();
+			throw new SessionExpired("会话已失效，请重新打开本机启动链接。");
+		}
 		const msg = await res.text();
 		try {
 			throw Error(JSON.parse(msg).error);

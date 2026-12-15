@@ -112,6 +112,7 @@ def check(browser, local):
         for c in cookies
     )
     data = action(remote, "snapshot")
+    assert not {"citations", "labels", "autoBuild", "buildState", "operations"}.intersection(data)
     assert data["lan"] and not data["lanAvailable"]
     assert not {"tree", "config", "mainFiles"} & data.keys()
     expect(button(remote, "文件与源码")).to_have_count(0)
@@ -139,6 +140,11 @@ def check(browser, local):
         "openProject",
         "build",
         "configure",
+        "bib.append",
+        "git.status",
+        "git.diff",
+        "git.show",
+        "git.commit",
         "file.list",
         "file.read",
         "file.save",

@@ -71,7 +71,9 @@ def run(provider):
             )
             job_id = response.json()["jobId"]
             job = api("job", jobId=job_id)
-            deadline = time.monotonic() + 115
+            # The host enforces a 120 s model turn. Leave time to receive its
+            # terminal error and check that failure left the manuscript intact.
+            deadline = time.monotonic() + 135
             while job["status"] == "running":
                 if time.monotonic() >= deadline:
                     raise TimeoutError("Host did not publish a terminal job state")

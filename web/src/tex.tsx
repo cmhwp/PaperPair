@@ -1,4 +1,5 @@
 import { createContext, memo, useContext, useLayoutEffect, useRef, type ReactNode } from "react";
+import { Cite } from "./bibliography";
 import katex from "katex";
 import "katex/dist/katex.min.css";
 import "./tex.css";
@@ -108,6 +109,12 @@ function inline(s: string, refs: ReadonlyMap<string, string>, depth = 0): ReactN
 				end = command === "{" ? finish + 1 : finish;
 			} else {
 				if (!/^(?:label|cite|citep|citet|ref|eqref|autoref|textbf|textit|emph|texttt|textrm|textsf|textsc|textnormal|underline|mbox|textsuperscript|textsubscript|IEEEPARstart)$/.test(name)) continue;
+				if (/^cite[pt]?$/.test(name)) {
+					const options = /\*?(?:\s*\[[^\]]*\])*/y;
+					options.lastIndex = end;
+					options.exec(s);
+					end = options.lastIndex;
+				}
 				while (/\s/.test(s.charAt(end))) end++;
 				if (s[end] !== "{") continue;
 				const finish = endOfGroup(s, end);
@@ -119,7 +126,7 @@ function inline(s: string, refs: ReadonlyMap<string, string>, depth = 0): ReactN
 			switch (name) {
 				case "label": content = null; break;
 				case "cite": case "citep": case "citet":
-					content = <span key={at} className="tex-cite" title={arg}>[{arg.split(",").map((k) => k.trim()).join(", ")}]</span>;
+					content = <Cite key={at} keys={arg}/>;
 					break;
 				case "ref": case "autoref": case "eqref": {
 					const number = refs.get(arg.trim()) || arg;

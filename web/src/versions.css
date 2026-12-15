@@ -1,0 +1,23 @@
+.version-tabs, .version-title, .git-file, .git-file label, .git-submit, .operation-list > div {
+	display: flex;
+	align-items: center;
+	gap: 10px;
+}
+.version-tabs { margin: 16px 0 24px; border-bottom: 1px solid var(--line); padding-bottom: 12px; flex-wrap: wrap }
+.version-tabs [aria-pressed=true] { background: #e9eafd; border-color: #c4c7f5; color: var(--accent) }
+.version-title { justify-content: space-between; margin-bottom: 6px }
+.version-title button, .git-file button { flex: none }
+.operation-list { background: white; border: 1px solid var(--line); border-radius: 10px; padding: 14px; margin: 14px 0; max-height: 220px; overflow: auto }
+.operation-list summary { font-weight: 600; cursor: pointer }
+.operation-list > div, .git-file { font-size: 13px; padding-block: 8px; border-bottom: 1px solid var(--line); justify-content: space-between; flex-wrap: wrap; overflow-wrap: anywhere }
+.operation-list time { margin-left: auto; color: var(--muted) }
+.git-file label { cursor: pointer; flex: 1; min-width: 0 }
+.git-file input { accent-color: var(--accent) }
+.git-work code, .git-summary code { color: var(--accent); white-space: pre; font-weight: bold }
+.git-diff, .git-summary { padding-block: 10px; font-size: 13px; line-height: 1.65 }
+.git-diff pre { max-height: 44vh; overflow: auto; background: #f6f7fc; padding: 10px; white-space: pre-wrap }
+.git-diff span[data-sign="+"] { color: #12664f; background: #ddf6ed }
+.git-diff span[data-sign="-"] { color: #a02a40; background: #ffe5eb }
+.git-submit { flex-wrap: wrap }
+.git-submit input { flex: 1; min-width: 150px }
+.git-work > p, .git-entry p { font-size: 13px; margin-block: 10px }

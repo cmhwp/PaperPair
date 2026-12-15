@@ -65,3 +65,37 @@
 .desk-divider:focus-visible::after {
 	box-shadow: 0 0 0 3px #5254ca2a;
 }
+
+.reader-tools .split-toggle[aria-pressed=true] {
+	background: #e9eafd;
+	color: var(--accent);
+	border-color: #b8bbfa;
+}
+.split-desk .desk-pane:has(> .inline-pdf) {
+	display: grid;
+	grid-template-columns: minmax(0, 56fr) minmax(0, 44fr);
+	grid-template-rows: minmax(0,1fr);
+}
+.split-desk .desk-pane:has(> .inline-pdf) > .reader { padding-inline: clamp(10px,1.2vw,24px) }
+.inline-pdf {
+	border-left: 1px solid var(--line);
+	display: flex;
+	flex-direction: column;
+	min-width: 0;
+	min-height: 0;
+	background: white;
+}
+.inline-pdf .pdfviewer { flex: 1 }
+.inline-pdf .pdfscroll { padding: 10px }
+.inline-pdf .pdfcontrols { flex-wrap: wrap; gap: 5px; padding: 6px 10px }
+.inline-pdf .pdfcontrols :is(button,a,label) { padding: 3px; font-size: 12px }
+.inline-pdf > .risk, .split-status { font-size: 12px; padding: 7px 12px; overflow: auto; max-height: 25%; overflow-wrap: anywhere }
+.split-status { color: var(--accent); background: #f4f5ff }
+.projecttools .compile-settings .auto-build { display: flex; align-items: center; flex-direction: row; gap: 8px; cursor: pointer }
+.auto-build input[type=checkbox] { accent-color: var(--accent); width: 16px; height: 16px }
+@media(max-width: 1020px) {
+	.split-desk .desk-pane:has(> .inline-pdf) {
+		grid-template-columns: minmax(0,1fr);
+		grid-template-rows: repeat(2,minmax(0,1fr));
+	}
+}

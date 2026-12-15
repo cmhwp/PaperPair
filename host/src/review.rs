@@ -135,6 +135,9 @@ impl Project {
         let root = root.canonicalize()?;
         let inventory = crate::files::inventory(&root)?;
         inventory.choose(None)?;
+        if let Err(e) = crate::git::exclude(&root) {
+            eprintln!("Git 排除规则未生效，版本面板将提示处理。{e}");
+        }
         let dir = root.join(".paper-review");
         fs::create_dir_all(&dir)?;
         ensure!(
@@ -177,6 +180,13 @@ impl Project {
             CREATE TABLE IF NOT EXISTS machine_groups(ids TEXT, hashes TEXT, zh TEXT, glossary TEXT, provider TEXT, PRIMARY KEY(ids,hashes));
             CREATE TABLE IF NOT EXISTS translation_choices(id TEXT, base TEXT, choice TEXT, PRIMARY KEY(id,base));
             CREATE TABLE IF NOT EXISTS settings(key TEXT PRIMARY KEY,value TEXT);")?;
+        if !db
+            .prepare("SELECT * FROM operations")?
+            .column_names()
+            .contains(&"completed_at")
+        {
+            db.execute("ALTER TABLE operations ADD COLUMN completed_at TEXT", [])?;
+        }
         let mut p = Self {
             root,
             db,
@@ -487,6 +497,11 @@ impl Project {
             json!({"id":id,"target":target,"reply":reply,"risks":crate::risk::compare(&target.source,&reply.replacement_tex),"state":"pending"}),
         )
     }
+    pub fn operations(&self) -> Result<Vec<Value>> {
+        let mut stmt=self.db.prepare("SELECT file,direction,completed_at FROM operations WHERE state='done' ORDER BY rowid DESC LIMIT 60")?;
+        let rows=stmt.query_map([],|r|Ok(json!({"file":r.get::<_,String>(0)?,"direction":r.get::<_,String>(1)?,"time":r.get::<_,Option<String>>(2)?})))?;
+        Ok(rows.collect::<rusqlite::Result<Vec<_>>>()?)
+    }
     pub fn history(&self) -> Result<Vec<Value>> {
         let mut q = self
             .db
@@ -504,7 +519,7 @@ impl Project {
     fn finish(&mut self, id: &str, direction: &str, state: &str) -> Result<()> {
         let tx = self.db.transaction()?;
         tx.execute(
-            "UPDATE operations SET state=? WHERE id=? AND direction=?",
+            "UPDATE operations SET state=?,completed_at=strftime('%Y-%m-%dT%H:%M:%fZ','now') WHERE id=? AND direction=?",
             params![state, format!("{id}/{direction}"), direction],
         )?;
         if state == "done" {
