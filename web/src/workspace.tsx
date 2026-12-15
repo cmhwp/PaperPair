@@ -206,63 +206,142 @@ export function PdfPage({
 	const [zoom, setZoom] = useState(100);
 	const [page, setPage] = useState(point?.page || 1);
 	const [pageInput, setPageInput] = useState<string>();
-	const [info, setInfo] = useState<PageInfo>();
-	const [ready, setReady] = useState(false);
+	const [meta, setMeta] = useState<PageInfo>();
+	const [pageDims, setPageDims] = useState<Record<number, PageInfo>>({});
+	const [loadedPages, setLoadedPages] = useState<Record<number, boolean>>({});
 	const [loadError, setLoadError] = useState("");
 	const [retry, setRetry] = useState(0);
 	const [match, setMatch] = useState<SourceMatch>();
 	const [locating, setLocating] = useState(false);
-	useLayoutEffect(()=>{
-		if(point) setPage(point.page);
-	},[point]);
+
 	const lookup = useRef(0);
 	const scroll = useRef<HTMLDivElement>(null);
-	const image = useRef<HTMLImageElement>(null);
-	const anchor = useRef<{ x: number; y: number } | null>(null);
+	const sheets = useRef<Map<number, HTMLDivElement>>(new Map());
+	const anchor = useRef<{ page: number; x: number; y: number } | null>(null);
+	const pendingPage = useRef<number | null>(point?.page || null);
+	const scrollRaf = useRef(0);
 
 	useLayoutEffect(() => {
 		let active = true;
-		setInfo(undefined);
-		setReady(false);
+		setMeta(undefined);
+		setPageDims({});
+		setLoadedPages({});
 		setLoadError("");
 		setMatch(undefined);
 		setLocating(false);
 		anchor.current = null;
-		api<PageInfo>("pdfPage", { buildId: id, page })
+		api<PageInfo>("pdfPage", { buildId: id, page: 1 })
 			.then((v) => {
-				if (active) setInfo(v);
+				if (!active) return;
+				setMeta(v);
+				setPageDims({ 1: v });
+				setPage((cur) => {
+					const target = point?.page || cur;
+					const clamped = Math.min(Math.max(1, target), v.pages);
+					if (clamped > 1) pendingPage.current = clamped;
+					return clamped;
+				});
 			})
 			.catch((e) => {
-				if (!active) return;
-				// A shorter revision may no longer have the current page.
-				if (page > 1 && String(e).includes("页码超过 PDF 范围")) setPage(1);
-				else setLoadError(String(e));
+				if (active) setLoadError(String(e));
 			});
 		return () => {
 			active = false;
 			lookup.current++;
 		};
-	}, [id, page, retry]);
+	}, [id, retry]);
 
-	const center = useCallback((x: number, y: number) => {
-		const view = scroll.current,
-			img = image.current;
-		if (!view || !img) return;
-		const frame = view.getBoundingClientRect(),
-			sheet = img.getBoundingClientRect();
+	const centerOn = useCallback((targetPage: number, x: number, y: number) => {
+		const view = scroll.current;
+		const sheetEl = sheets.current.get(targetPage);
+		if (!view || !sheetEl) return;
+		const frame = view.getBoundingClientRect();
+		const sheet = sheetEl.getBoundingClientRect();
+		if (!sheet.width || !sheet.height) return;
 		view.scrollLeft +=
 			sheet.left - frame.left + x * sheet.width - view.clientWidth / 2;
 		view.scrollTop +=
 			sheet.top - frame.top + y * sheet.height - view.clientHeight / 2;
 	}, []);
 
-	// Keep a visible SyncTeX target in view, otherwise use the viewport center.
+	const scrollToPage = useCallback((targetPage: number) => {
+		const view = scroll.current;
+		const sheetEl = sheets.current.get(targetPage);
+		setPage(targetPage);
+		if (!view || !sheetEl) {
+			pendingPage.current = targetPage;
+			return;
+		}
+		const frame = view.getBoundingClientRect();
+		const sheet = sheetEl.getBoundingClientRect();
+		view.scrollTop += sheet.top - frame.top - 12;
+	}, []);
+
+	useLayoutEffect(() => {
+		if (!meta || !point) return;
+		const target = Math.min(Math.max(1, point.page), meta.pages);
+		setPage(target);
+		const dims = pageDims[target] || meta;
+		centerOn(target, point.x / dims.width, point.y / dims.height);
+	}, [point, meta, pageDims, centerOn]);
+
+	useLayoutEffect(() => {
+		if (!meta) return;
+		if (anchor.current) {
+			const { page: p, x, y } = anchor.current;
+			anchor.current = null;
+			centerOn(p, x, y);
+		} else if (pendingPage.current) {
+			const target = Math.min(Math.max(1, pendingPage.current), meta.pages);
+			pendingPage.current = null;
+			const sheetEl = sheets.current.get(target);
+			const view = scroll.current;
+			if (view && sheetEl) {
+				const frame = view.getBoundingClientRect();
+				const sheet = sheetEl.getBoundingClientRect();
+				view.scrollTop += sheet.top - frame.top - 12;
+			}
+		}
+	}, [meta, zoom, centerOn]);
+
+	function handleScroll() {
+		if (scrollRaf.current) return;
+		scrollRaf.current = requestAnimationFrame(() => {
+			scrollRaf.current = 0;
+			const view = scroll.current;
+			if (!view || !meta) return;
+			const frame = view.getBoundingClientRect();
+			const mid = frame.top + frame.height / 2;
+			let best = page;
+			let bestDist = Infinity;
+			for (let p = 1; p <= meta.pages; p++) {
+				const el = sheets.current.get(p);
+				if (!el) continue;
+				const r = el.getBoundingClientRect();
+				const dist = Math.abs((r.top + r.bottom) / 2 - mid);
+				if (dist < bestDist) {
+					bestDist = dist;
+					best = p;
+				}
+			}
+			if (best !== page) setPage(best);
+		});
+	}
+
+	useEffect(
+		() => () => {
+			if (scrollRaf.current) cancelAnimationFrame(scrollRaf.current);
+		},
+		[],
+	);
+
+	// Keep a visible SyncTeX target in view, otherwise use the viewport center on current page.
 	function changeZoom(value: number) {
-		const view = scroll.current,
-			img = image.current;
-		if (view && img && ready) {
-			const frame = view.getBoundingClientRect(),
-				sheet = img.getBoundingClientRect();
+		const view = scroll.current;
+		const sheetEl = sheets.current.get(page);
+		if (view && sheetEl) {
+			const frame = view.getBoundingClientRect();
+			const sheet = sheetEl.getBoundingClientRect();
 			const marker = view.querySelector(".pdfmarker")?.getBoundingClientRect();
 			const visible =
 				marker &&
@@ -270,38 +349,44 @@ export function PdfPage({
 				marker.top < frame.bottom &&
 				marker.right > frame.left &&
 				marker.left < frame.right;
-			anchor.current = visible
-				? null
-				: {
-						x: (frame.left + view.clientWidth / 2 - sheet.left) / sheet.width,
-						y: (frame.top + view.clientHeight / 2 - sheet.top) / sheet.height,
-					};
+			if (visible && point && meta) {
+				const dims = pageDims[point.page] || meta;
+				anchor.current = {
+					page: point.page,
+					x: point.x / dims.width,
+					y: point.y / dims.height,
+				};
+			} else if (sheet.width && sheet.height) {
+				anchor.current = {
+					page,
+					x: (frame.left + view.clientWidth / 2 - sheet.left) / sheet.width,
+					y: (frame.top + view.clientHeight / 2 - sheet.top) / sheet.height,
+				};
+			}
 		}
 		setZoom(value);
 	}
-	useLayoutEffect(() => {
-		if (!ready || !info || info.page !== page) return;
-		if (anchor.current) {
-			center(anchor.current.x, anchor.current.y);
-			anchor.current = null;
-		} else if (point?.page === page) {
-			center(point.x / info.width, point.y / info.height);
-		} else {
-			scroll.current?.scrollTo(0, 0);
-		}
-	}, [ready, info, page, zoom, point, center]);
 
-	async function locate(x: number, y: number) {
+	async function locate(targetPage: number, relX: number, relY: number) {
 		const request = ++lookup.current;
 		setMatch(undefined);
 		setLocating(true);
 		report("");
 		try {
+			let dims = pageDims[targetPage];
+			if (!dims) {
+				dims = await api<PageInfo>("pdfPage", {
+					buildId: id,
+					page: targetPage,
+				});
+				if (request !== lookup.current) return;
+				setPageDims((prev) => ({ ...prev, [targetPage]: dims }));
+			}
 			const result = await api<SourceMatch>("syncBackward", {
 				buildId: id,
-				page,
-				x,
-				y,
+				page: targetPage,
+				x: relX * dims.width,
+				y: relY * dims.height,
 			});
 			if (request !== lookup.current) return;
 			if (result.sourceIds.length === 1) {
@@ -323,13 +408,15 @@ export function PdfPage({
 		}
 	}
 
+	const totalPages = meta?.pages ?? 0;
+
 	return (
 		<section className="pdfviewer">
 			<div className="pdfcontrols actionrow">
 				<button
 					type="button"
-					disabled={page === 1}
-					onClick={() => setPage(page - 1)}
+					disabled={page <= 1}
+					onClick={() => scrollToPage(page - 1)}
 				>
 					上一页
 				</button>
@@ -339,7 +426,7 @@ export function PdfPage({
 						aria-label="PDF 页码"
 						type="text"
 						inputMode="numeric"
-						disabled={!info}
+						disabled={!meta}
 						value={pageInput ?? String(page)}
 						title="输入页码并按回车跳转"
 						onFocus={(e) => e.target.select()}
@@ -349,22 +436,22 @@ export function PdfPage({
 							if (e.key === "Enter") {
 								const next = Number(e.currentTarget.value);
 								if (
-									info &&
+									meta &&
 									Number.isInteger(next) &&
 									next > 0 &&
-									next <= info.pages
+									next <= meta.pages
 								)
-									setPage(next);
+									scrollToPage(next);
 								e.currentTarget.blur();
 							} else if (e.key === "Escape") e.currentTarget.blur();
 						}}
 					/>
-					/ {info?.pages ?? "…"} 页
+					/ {meta?.pages ?? "…"} 页
 				</label>
 				<button
 					type="button"
-					disabled={!info || page >= info.pages}
-					onClick={() => setPage(page + 1)}
+					disabled={!meta || page >= meta.pages}
+					onClick={() => scrollToPage(page + 1)}
 				>
 					下一页
 				</button>
@@ -382,14 +469,13 @@ export function PdfPage({
 						))}
 					</select>
 				</label>
-				{point && (
+				{point && meta && (
 					<button
 						type="button"
-						disabled={!ready}
 						onClick={() => {
-							if (point.page !== page) setPage(point.page);
-							else if (info)
-								center(point.x / info.width, point.y / info.height);
+							const dims = pageDims[point.page] || meta;
+							setPage(point.page);
+							centerOn(point.page, point.x / dims.width, point.y / dims.height);
 						}}
 					>
 						<Icon name="pointer" />
@@ -427,55 +513,80 @@ export function PdfPage({
 				<div className="empty" role="alert">
 					<p>{loadError}</p>
 					<button type="button" onClick={() => setRetry(retry + 1)}>
-						重新加载本页
+						重新加载
 					</button>
 				</div>
+			) : !meta ? (
+				<p className="empty" role="status">
+					正在加载 PDF…
+				</p>
 			) : (
-				<>
-					{!ready && (
-						<p className="empty" role="status">
-							正在加载第 {page} 页…
-						</p>
-					)}
-					{info?.page === page && (
-						<div
-							ref={scroll}
-							className="pdfscroll"
-							hidden={!ready}
-							aria-busy={locating}
-						>
-							<div className="pdfsheet" style={{ width: `${zoom}%` }}>
-								<img
-									ref={image}
-									title="论文 PDF"
-									style={locating ? { cursor: "progress" } : undefined}
-									onLoad={() => setReady(true)}
-									onError={() =>
-										setLoadError("PDF 页面加载失败，请检查排版结果。")
-									}
-									alt={`论文第 ${page} 页，点击定位源码`}
-									src={`/api/page/${id}/${page}`}
-									onClick={(e) => {
-										const b = e.currentTarget.getBoundingClientRect();
-										locate(
-											((e.clientX - b.left) * info.width) / b.width,
-											((e.clientY - b.top) * info.height) / b.height,
-										);
+				<div
+					ref={scroll}
+					className="pdfscroll"
+					onScroll={handleScroll}
+					aria-busy={locating}
+				>
+					<div className="pdfpages">
+						{Array.from({ length: totalPages }, (_, idx) => {
+							const p = idx + 1;
+							const dims = pageDims[p] || meta;
+							return (
+								<div
+									key={p}
+									ref={(el) => {
+										if (el) sheets.current.set(p, el);
+										else sheets.current.delete(p);
 									}}
-								/>
-								{point?.page === page && (
-									<span
-										className="pdfmarker"
-										style={{
-											left: `${(100 * point.x) / info.width}%`,
-											top: `${(100 * point.y) / info.height}%`,
+									className="pdfsheet"
+									data-page={p}
+									style={{
+										width: `${zoom}%`,
+										aspectRatio: `${dims.width} / ${dims.height}`,
+									}}
+								>
+									<img
+										title={`论文 PDF 第 ${p} 页`}
+										loading={p <= 2 ? "eager" : "lazy"}
+										style={locating ? { cursor: "progress" } : undefined}
+										onLoad={() =>
+											setLoadedPages((prev) =>
+												prev[p] ? prev : { ...prev, [p]: true },
+											)
+										}
+										onError={() =>
+											setLoadError(
+												`PDF 第 ${p} 页加载失败，请检查排版结果。`,
+											)
+										}
+										alt={`论文第 ${p} 页，点击定位源码`}
+										src={`/api/page/${id}/${p}`}
+										onClick={(e) => {
+											const b = e.currentTarget.getBoundingClientRect();
+											locate(
+												p,
+												(e.clientX - b.left) / b.width,
+												(e.clientY - b.top) / b.height,
+											);
 										}}
 									/>
-								)}
-							</div>
-						</div>
-					)}
-				</>
+									{!loadedPages[p] && (
+										<span className="pdfpageloading">第 {p} 页</span>
+									)}
+									{point?.page === p && (
+										<span
+											className="pdfmarker"
+											style={{
+												left: `${(100 * point.x) / dims.width}%`,
+												top: `${(100 * point.y) / dims.height}%`,
+											}}
+										/>
+									)}
+								</div>
+							);
+						})}
+					</div>
+				</div>
 			)}
 		</section>
 	);

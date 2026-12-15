@@ -1794,10 +1794,26 @@ footer .statuslight {
 	flex: 1;
 	padding: 22px;
 }
+.pdfpages {
+	display: flex;
+	flex-direction: column;
+	align-items: center;
+	gap: 18px;
+}
 .pdfsheet {
 	position: relative;
-	margin: auto;
+	margin: 0 auto;
+	background: #fff;
 	box-shadow: 0 2px 14px #1f2b4724;
+}
+.pdfpageloading {
+	position: absolute;
+	inset: 0;
+	display: grid;
+	place-items: center;
+	color: #6b7280;
+	font-size: 13px;
+	pointer-events: none;
 }
 .pdfsheet img {
 	width: 100%;
