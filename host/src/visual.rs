@@ -1,6 +1,6 @@
 //! Non-prose blocks in source order. Their anchors count preceding indexed
 //! sentences, including those in earlier \input files. No TeX is executed.
-use crate::index::{argument, command_argument, command_end, verb_end};
+use crate::index::{argument, command_argument, command_end, skip_space, verb_end, Index};
 use serde::Serialize;
 use std::collections::HashMap;
 use std::ops::Range;
@@ -226,6 +226,266 @@ pub(super) fn environment_end(s: &str, from: usize, env: &str) -> usize {
     s.len()
 }
 
+struct GraphicMacro {
+    params: usize,
+    default_arg: Option<String>,
+    templates: Vec<String>,
+}
+
+fn extract_body_templates(body: &str) -> Vec<String> {
+    let mut templates = Vec::new();
+    for (cmd, end) in commands(body, 0) {
+        if cmd == "includegraphics" {
+            if let Some((a, b)) = command_argument(body, end) {
+                let arg = body[a..b].trim();
+                if !arg.is_empty() {
+                    templates.push(arg.into());
+                }
+            }
+        } else if cmd == "begin" {
+            if let Some((ea, eb)) = argument(body, end, b'{', b'}') {
+                if body[ea..eb].trim() == "overpic" {
+                    if let Some((a, b)) = command_argument(body, eb + 1) {
+                        let arg = body[a..b].trim();
+                        if !arg.is_empty() {
+                            templates.push(arg.into());
+                        }
+                    }
+                }
+            }
+        }
+        if templates.len() >= 16 {
+            break;
+        }
+    }
+    templates
+}
+
+fn collect_graphic_macros(
+    index: &Index,
+) -> (HashMap<String, GraphicMacro>, HashMap<String, String>) {
+    let mut macros: HashMap<String, GraphicMacro> = HashMap::new();
+    let mut constants: HashMap<String, String> = HashMap::new();
+    for file in &index.files {
+        let s = file.source.as_str();
+        let bytes = s.as_bytes();
+        for (cmd, end) in commands(s, 0) {
+            if !matches!(
+                cmd,
+                "newcommand"
+                    | "renewcommand"
+                    | "providecommand"
+                    | "DeclareRobustCommand"
+                    | "def"
+                    | "gdef"
+            ) {
+                continue;
+            }
+            let mut pos = skip_space(s, end + usize::from(bytes.get(end) == Some(&b'*')));
+            let raw_name = if let Some((a, b)) = argument(s, pos, b'{', b'}') {
+                pos = b + 1;
+                s[a..b].trim()
+            } else if bytes.get(pos) == Some(&b'\\') {
+                let start = pos;
+                pos = command_end(bytes, pos);
+                &s[start..pos]
+            } else {
+                continue;
+            };
+            let Some(name) = raw_name.strip_prefix('\\') else {
+                continue;
+            };
+            if name.is_empty() || !name.bytes().all(|b| b.is_ascii_alphabetic()) {
+                continue;
+            }
+            let mut params = 0usize;
+            let mut default_arg = None;
+            if matches!(cmd, "def" | "gdef") {
+                pos = skip_space(s, pos);
+                while bytes.get(pos) == Some(&b'#')
+                    && bytes
+                        .get(pos + 1)
+                        .is_some_and(|&d| d == b'1' + params as u8 && params < 9)
+                {
+                    params += 1;
+                    pos += 2;
+                }
+            } else if let Some((a, b)) = argument(s, pos, b'[', b']') {
+                let Ok(n) = s[a..b].trim().parse::<usize>() else {
+                    continue;
+                };
+                if n > 9 {
+                    continue;
+                }
+                params = n;
+                pos = b + 1;
+                if params >= 1 {
+                    if let Some((da, db)) = argument(s, pos, b'[', b']') {
+                        default_arg = Some(s[da..db].trim().into());
+                        pos = db + 1;
+                    }
+                }
+            }
+            let Some((ba, bb)) = argument(s, pos, b'{', b'}') else {
+                continue;
+            };
+            let body = &s[ba..bb];
+            let templates = extract_body_templates(body);
+            if !templates.is_empty() {
+                if macros.len() < 512 && !(cmd == "providecommand" && macros.contains_key(name)) {
+                    macros.insert(
+                        name.into(),
+                        GraphicMacro {
+                            params,
+                            default_arg,
+                            templates,
+                        },
+                    );
+                }
+            } else if params == 0
+                && body.len() <= 512
+                && !body.contains(['\n', '\r'])
+                && constants.len() < 1024
+                && !(cmd == "providecommand" && constants.contains_key(name))
+            {
+                let trimmed = body.trim();
+                if !trimmed.is_empty() {
+                    constants.insert(name.into(), trimmed.into());
+                }
+            }
+        }
+    }
+    (macros, constants)
+}
+
+fn substitute_params(template: &str, args: &[&str]) -> String {
+    let bytes = template.as_bytes();
+    let mut out = String::with_capacity(template.len());
+    let mut i = 0;
+    while i < bytes.len() {
+        if bytes[i] == b'#' {
+            if let Some(&digit) = bytes.get(i + 1) {
+                if (b'1'..=b'9').contains(&digit) {
+                    let idx = (digit - b'1') as usize;
+                    if let Some(val) = args.get(idx) {
+                        out.push_str(val.trim());
+                        i += 2;
+                        continue;
+                    }
+                }
+            }
+        }
+        let ch = template[i..].chars().next().unwrap();
+        out.push(ch);
+        i += ch.len_utf8();
+    }
+    out
+}
+
+fn expand_path_constants(raw: &str, constants: &HashMap<String, String>) -> String {
+    if constants.is_empty() || !raw.contains('\\') {
+        return raw.trim().into();
+    }
+    let mut cur = raw.trim().to_owned();
+    for _ in 0..4 {
+        let bytes = cur.as_bytes();
+        let mut next = String::with_capacity(cur.len());
+        let mut i = 0;
+        let mut changed = false;
+        while i < bytes.len() {
+            if bytes[i] == b'\\' {
+                let end = command_end(bytes, i);
+                let name = &cur[i + 1..end];
+                if let Some(val) = constants.get(name) {
+                    if next.len() + val.len() <= 1024 {
+                        next.push_str(val);
+                        i = end;
+                        if cur[i..].starts_with("{}") {
+                            i += 2;
+                        }
+                        changed = true;
+                        continue;
+                    }
+                }
+            }
+            let ch = cur[i..].chars().next().unwrap();
+            next.push(ch);
+            i += ch.len_utf8();
+        }
+        cur = next;
+        if !changed {
+            break;
+        }
+    }
+    cur.trim().into()
+}
+
+/// Resolve custom `\includegraphics` wrapper macros (e.g., `\newcommand{\paperfigure}[1]{...}`)
+/// and `overpic` blocks across all figure visuals without executing TeX.
+pub(super) fn resolve_graphics_macros(index: &mut Index) {
+    let (macros, constants) = collect_graphic_macros(index);
+    for visual in &mut index.visuals {
+        if visual.kind != "figure" {
+            continue;
+        }
+        let s = visual.source.as_str();
+        let bytes = s.as_bytes();
+        let mut resolved = Vec::new();
+        for (cmd, end) in commands(s, 0) {
+            if cmd == "includegraphics" {
+                if let Some((a, b)) = command_argument(s, end) {
+                    let path = expand_path_constants(&s[a..b], &constants);
+                    if !path.is_empty() {
+                        resolved.push(path);
+                    }
+                }
+            } else if cmd == "begin" {
+                if let Some((ea, eb)) = argument(s, end, b'{', b'}') {
+                    if s[ea..eb].trim() == "overpic" {
+                        if let Some((a, b)) = command_argument(s, eb + 1) {
+                            let path = expand_path_constants(&s[a..b], &constants);
+                            if !path.is_empty() {
+                                resolved.push(path);
+                            }
+                        }
+                    }
+                }
+            } else if let Some(def) = macros.get(cmd) {
+                let mut pos = end + usize::from(bytes.get(end) == Some(&b'*'));
+                let mut args: Vec<&str> = Vec::with_capacity(def.params);
+                if let Some(default) = &def.default_arg {
+                    if let Some((a, b)) = argument(s, pos, b'[', b']') {
+                        args.push(&s[a..b]);
+                        pos = b + 1;
+                    } else {
+                        args.push(default.as_str());
+                    }
+                }
+                while args.len() < def.params {
+                    let Some((a, b)) = argument(s, pos, b'{', b'}') else {
+                        break;
+                    };
+                    args.push(&s[a..b]);
+                    pos = b + 1;
+                }
+                if args.len() == def.params {
+                    for tpl in &def.templates {
+                        let expanded = substitute_params(tpl, &args);
+                        let path = expand_path_constants(&expanded, &constants);
+                        if !path.is_empty() {
+                            resolved.push(path);
+                        }
+                    }
+                }
+            }
+            if resolved.len() >= 64 {
+                break;
+            }
+        }
+        visual.graphics = resolved;
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use crate::index::scan;
@@ -372,5 +632,56 @@ $$x=2$$$$x=2$$
         assert!(v[4].source.ends_with(r"B\end{tabular}"));
         assert_eq!(v[5].before_row, index.rows.len());
         assert_eq!(v[5].env, "align*");
+    }
+
+    #[test]
+    fn custom_graphic_macros_and_overpic_resolve_without_executing_tex() {
+        let root = tempfile::tempdir().unwrap();
+        let path = root.path().canonicalize().unwrap();
+        fs::write(
+            path.join("main.tex"),
+            r"\documentclass{article}
+\newcommand{\figdir}{figures/v1}
+\newcommand{\paperfigure}[1]{\includegraphics[width=\linewidth]{#1}}
+\newcommand{\scaledfig}[2][0.8\linewidth]{\includegraphics[width=#1]{#2}}
+\newcommand{\pairfig}[2]{\includegraphics{a/#1}\includegraphics{b/#2}}
+\begin{document}
+\section{Experiments}
+\input{sec}
+\end{document}",
+        )
+        .unwrap();
+        fs::write(
+            path.join("sec.tex"),
+            r"\begin{figure}[!htbp]
+\centering
+\paperfigure{\figdir/chart.pdf}
+\caption{First figure.}
+\label{fig:one}
+\end{figure}
+\begin{figure}
+\scaledfig{direct.png}
+\scaledfig[0.5\linewidth]{custom.jpg}
+\pairfig{left.pdf}{right.pdf}
+\begin{overpic}[width=\linewidth]{overlay.png}
+\put(10,10){A}
+\end{overpic}
+\caption{Second figure.}
+\end{figure}",
+        )
+        .unwrap();
+        let index = scan(&path).unwrap();
+        assert_eq!(index.visuals.len(), 2);
+        assert_eq!(index.visuals[0].graphics, ["figures/v1/chart.pdf"]);
+        assert_eq!(
+            index.visuals[1].graphics,
+            [
+                "direct.png",
+                "custom.jpg",
+                "a/left.pdf",
+                "b/right.pdf",
+                "overlay.png"
+            ]
+        );
     }
 }

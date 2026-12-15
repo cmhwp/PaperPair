@@ -470,6 +470,7 @@ pub fn scan_main(root: &Path, main: &str) -> Result<Index> {
         &mut visited,
         &mut index,
     )?;
+    visual::resolve_graphics_macros(&mut index);
     Ok(index)
 }
 fn visit(
