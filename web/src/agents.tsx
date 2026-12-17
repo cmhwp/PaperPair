@@ -12,6 +12,7 @@ import {
 	CodeXml,
 	Command,
 	FileTerminal,
+	Globe,
 	Languages,
 	LoaderCircle,
 	Orbit,
@@ -28,6 +29,7 @@ import {
 	type LucideIcon,
 } from "lucide-react";
 import { api, type LocalAgent, type Registry } from "./protocol";
+import { HttpEditor } from "./httpAgent";
 import { Dialog } from "./ui";
 import "./agent-ui.css";
 
@@ -56,7 +58,7 @@ const icons: Record<string, LucideIcon> = {
 
 function AgentMark({ agent }: { agent: LocalAgent }) {
 	const Glyph =
-		icons[agent.id] ?? (agent.protocol === "acp" ? Blocks : SquareTerminal);
+		icons[agent.id] ?? (agent.protocol.endsWith("-http") ? Globe : agent.protocol === "acp" ? Blocks : SquareTerminal);
 	return (
 		<span
 			className="provider-mark"
@@ -421,7 +423,7 @@ export function AgentSettings({
 	refresh: () => Promise<void>;
 	report: (s: string) => void;
 }) {
-	const [editing, setEditing] = useState<LocalAgent | "new" | null>(null);
+	const [editing, setEditing] = useState<LocalAgent | "new" | "http" | null>(null);
 	const [remove, setRemove] = useState<LocalAgent | null>(null);
 	const [testing, setTesting] = useState<string[]>([]);
 	const [busy, setBusy] = useState("");
@@ -430,6 +432,9 @@ export function AgentSettings({
 		"installed" | "custom" | "missing" | "all"
 	>("installed");
 	const [query, setQuery] = useState("");
+	const currentAgent = typeof editing === "object" && editing ? editing : undefined;
+	const isHttp = editing === "http" || currentAgent?.protocol.endsWith("-http");
+	const Editor = isHttp ? HttpEditor : AgentEditor;
 	const agents = registry.agents.filter((a) => !a.demo);
 	const groups = {
 		installed: { name: "已安装", items: agents.filter((a) => a.installed) },
@@ -439,7 +444,7 @@ export function AgentSettings({
 	};
 	const search = query.trim().toLowerCase();
 	const visible = groups[filter].items.filter((a) =>
-		[a.name, a.command, a.resolved, a.protocol].some((v) =>
+		[a.name, a.command, a.resolved, a.protocol, a.model, a.baseUrl].some((v) =>
 			v?.toLowerCase().includes(search),
 		),
 	);
@@ -505,9 +510,12 @@ export function AgentSettings({
 					<Plus size={15} aria-hidden="true" />
 					添加自定义 CLI
 				</button>
+				<button type="button" disabled={!!busy} onClick={()=>{setRemove(null);setEditing("http");}}>
+					<Plus size={15}/>添加 HTTP API
+				</button>
 			</div>
 			<p className="muted">
-				扫描只查找本机程序。点击「检测」会验证原稿写入隔离，并向所选模型发送一条测试请求。
+				扫描只查找本机程序。「检测」会验证写入隔离并发送测试请求。HTTP 引擎使用独立测试文件，不传送论文。
 			</p>
 			<div className="agent-toolbar">
 				<fieldset className="segments" aria-label="筛选 Agent">
@@ -552,11 +560,11 @@ export function AgentSettings({
 			)}
 			{editing && (
 				<Dialog
-					title={editing === "new" ? "添加本地 CLI" : "编辑本地 CLI"}
+					title={isHttp ? (currentAgent ? "编辑 HTTP API" : "添加 HTTP API") : editing === "new" ? "添加本地 CLI" : "编辑本地 CLI"}
 					close={() => setEditing(null)}
 				>
-					<AgentEditor
-						agent={editing === "new" ? undefined : editing}
+					<Editor
+						agent={currentAgent}
 						close={() => setEditing(null)}
 						saved={() => {
 							setEditing(null);
@@ -572,7 +580,7 @@ export function AgentSettings({
 					{search
 						? "没有匹配的 Agent。"
 						: filter === "installed"
-							? "未找到已安装的 Agent。请添加自定义 CLI，或安装预设程序后重新探测。"
+							? "未找到已安装的 Agent。请添加 HTTP API、自定义 CLI，或安装预设程序后重新探测。"
 							: "此分类暂无 Agent。"}
 					{search && (
 						<button type="button" onClick={() => setQuery("")}>
@@ -609,7 +617,7 @@ export function AgentSettings({
 								{checking ? "检测中…" : labels[status]}
 							</span>
 						</div>
-						<code className="agent-path">{a.resolved || a.command}</code>
+						<code className="agent-path">{a.baseUrl ? a.model+" · "+a.baseUrl : a.resolved || a.command}</code>
 						{!checking && a.probe.detail && <p>{a.probe.detail}</p>}
 						{!checking && checks && (
 							<Collapsible.Root
@@ -626,7 +634,7 @@ export function AgentSettings({
 								</Collapsible.Trigger>
 								<Collapsible.Panel>
 									<dl>
-										<dt>原稿文件写入和删除</dt>
+										<dt>{a.protocol.endsWith("-http") ? "测试文件" : "原稿文件"}写入和删除</dt>
 										<dd>{checks.fileDenied ? "已拒绝" : "未验证"}</dd>
 										<dt>目录写入和删除</dt>
 										<dd>{checks.directoryDenied ? "已拒绝" : "未验证"}</dd>
@@ -729,7 +737,7 @@ export function AgentSettings({
 												})
 											}
 										>
-											确认删除 CLI
+											{a.protocol.endsWith("-http") ? "确认删除 HTTP 引擎" : "确认删除 CLI"}
 										</button>
 										<button
 											type="button"

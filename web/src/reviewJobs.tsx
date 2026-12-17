@@ -16,7 +16,7 @@ type ReviewJob = {
 	action: string;
 	progress: string;
 };
-type ReviewResult = { proposalId?: string; explanation?: string };
+type ReviewResult = { proposalId?: string; explanationId?: string; explanation?: string };
 
 export function useReviewJobs(
 	refresh: () => Promise<void>,
@@ -92,7 +92,7 @@ export function useReviewJobs(
 				}
 				const update = result.proposal
 					? { proposalId: result.proposal.id }
-					: { explanation: result.explanation!.explanationZh };
+					: { explanationId: result.explanation!.id, explanation: result.explanation!.explanationZh };
 				setFinished((prev) => ({
 					...prev,
 					[sid]: { ...prev[sid], ...update },

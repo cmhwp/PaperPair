@@ -45,6 +45,8 @@ impl Heading {
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Sentence {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub visual_id: Option<String>,
     pub sentence_id: String,
     pub block_id: String,
     pub file_id: String,
@@ -415,6 +417,10 @@ fn split(s: &str, a: usize, b: usize) -> Vec<(usize, usize)> {
     let mut depth = 0;
     while i < b {
         let c = s.as_bytes()[i];
+        if c == b'%' {
+            i += s[i..b].find('\n').unwrap_or(b - i);
+            continue;
+        }
         if let Some(end) = math_end(s, i) {
             i = end.min(b);
             continue;
@@ -509,13 +515,30 @@ fn visit(
     let mut units = 0;
     let mut visuals = visual::FileCursor::default();
     for item in items(&s, main) {
-        match item {
-            Item::Section(at, title) => *section = format!("{title} · {id}@{at}"),
-            Item::GraphicPaths(paths) => index.graphic_paths.extend(paths),
+        let (a, b, heading, visual_id) = match item {
+            Item::Section(at, title) => {
+                *section = format!("{title} · {id}@{at}");
+                continue;
+            }
+            Item::GraphicPaths(paths) => {
+                index.graphic_paths.extend(paths);
+                continue;
+            }
             Item::Visual(block) => {
-                index
-                    .visuals
-                    .push(visuals.capture(&s, &id, section, index.rows.len(), block));
+                let visual = visuals.capture(&s, &id, section, index.rows.len(), block);
+                let span = visual.caption_span.clone();
+                let owner = visual.id.clone();
+                index.visuals.push(visual);
+                let Some(span) = span else {
+                    continue;
+                };
+                let raw = &s[span.clone()];
+                let a = span.start + raw.len() - raw.trim_start().len();
+                let b = span.start + raw.trim_end().len();
+                if a >= b {
+                    continue;
+                }
+                (a, b, None, Some(owner))
             }
             Item::Include(mut name, preamble) => {
                 if name.contains(['\\', '#', '$', '{', '}']) {
@@ -538,44 +561,45 @@ fn visit(
                         .warnings
                         .push(format!("跳过包含 {name}，请检查引用和文件路径（{e}）"));
                 }
+                continue;
             }
-            Item::Paragraph(a, b, heading) => {
-                let block = uid();
-                for (start, end) in split(&s, a, b) {
-                    if start < last_byte {
-                        bail!("索引顺序错误")
-                    }
-                    units += s[last_byte..start].encode_utf16().count();
-                    let src = &s[start..end];
-                    let length = src.encode_utf16().count();
-                    index.rows.push(Sentence {
-                        sentence_id: uid(),
-                        block_id: block.clone(),
-                        file_id: id.clone(),
-                        revision: revision.clone(),
-                        content_hash: digest(src),
-                        byte_start: start,
-                        byte_end: end,
-                        utf16_start: units,
-                        utf16_end: units + length,
-                        source: src.into(),
-                        context: s[a..b].into(),
-                        zh: String::new(),
-                        note: String::new(),
-                        section: section.clone(),
-                        heading,
-                        human_zh: String::new(),
-                        machine_zh: String::new(),
-                        source_ids: Vec::new(),
-                        granularity: Granularity::Sentence,
-                        line_start: 0,
-                        line_end: 0,
-                        translation_state: "missing".into(),
-                    });
-                    units += length;
-                    last_byte = end;
-                }
+            Item::Paragraph(a, b, heading) => (a, b, heading, None),
+        };
+        let block = uid();
+        for (start, end) in split(&s, a, b) {
+            if start < last_byte {
+                bail!("索引顺序错误")
             }
+            units += s[last_byte..start].encode_utf16().count();
+            let src = &s[start..end];
+            let length = src.encode_utf16().count();
+            index.rows.push(Sentence {
+                visual_id: visual_id.clone(),
+                sentence_id: uid(),
+                block_id: block.clone(),
+                file_id: id.clone(),
+                revision: revision.clone(),
+                content_hash: digest(src),
+                byte_start: start,
+                byte_end: end,
+                utf16_start: units,
+                utf16_end: units + length,
+                source: src.into(),
+                context: s[a..b].into(),
+                zh: String::new(),
+                note: String::new(),
+                section: section.clone(),
+                heading,
+                human_zh: String::new(),
+                machine_zh: String::new(),
+                source_ids: Vec::new(),
+                granularity: Granularity::Sentence,
+                line_start: 0,
+                line_end: 0,
+                translation_state: "missing".into(),
+            });
+            units += length;
+            last_byte = end;
         }
     }
     Ok(())

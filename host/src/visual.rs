@@ -17,6 +17,10 @@ pub struct Visual {
     pub section: String,
     pub source: String,
     pub caption: String,
+    #[serde(skip)]
+    pub caption_span: Option<Range<usize>>,
+    #[serde(skip)]
+    pub caption_anchor: Option<String>,
     pub label: String,
     pub byte_start: usize,
     pub byte_end: usize,
@@ -106,6 +110,8 @@ impl FileCursor {
             section: section.into(),
             source: source.into(),
             caption: String::new(),
+            caption_span: None,
+            caption_anchor: None,
             label: String::new(),
             byte_start: block.span.start,
             byte_end: block.span.end,
@@ -131,7 +137,21 @@ impl FileCursor {
                 "end" if matches!(arg, "subfigure" | "subtable") => {
                     subfloat = subfloat.saturating_sub(1)
                 }
-                "caption" if subfloat == 0 && item.caption.is_empty() => item.caption = arg.into(),
+                "caption"
+                    if subfloat == 0
+                        && item.caption_span.is_none()
+                        && matches!(item.kind, "figure" | "table") =>
+                {
+                    item.caption = arg.into();
+                    item.caption_span = Some(block.span.start + a..block.span.start + b);
+                    // Keep the selection tied to exact source bytes, while an
+                    // unlabelled object's note follows changes inside its caption.
+                    item.caption_anchor = Some(crate::digest(format!(
+                        "{file_id}\0{}\0{}",
+                        &source[..a],
+                        &source[b..]
+                    )));
+                }
                 "label" if subfloat == 0 && item.label.is_empty() => item.label = arg.into(),
                 "includegraphics" => item.graphics.push(arg.into()),
                 _ => {}
@@ -566,7 +586,12 @@ End.
                 .iter()
                 .map(|r| r.source.as_str())
                 .collect::<Vec<_>>(),
-            ["Results", "The baseline is $A$.", "End."]
+            [
+                "Results",
+                "The baseline is $A$.",
+                r"A \textbf{bold} comparison.",
+                "End."
+            ]
         );
         assert_eq!(index.visuals.len(), 3);
         let rows = &index.visuals;
@@ -581,7 +606,7 @@ End.
         assert_eq!(rows[2].label, "eq:1");
         assert!(rows[2].source.contains(r"\end{aligned}"));
         for visual in rows {
-            assert_eq!(visual.before_row, 2);
+            assert_eq!(visual.before_row, if visual.kind == "math" { 3 } else { 2 });
             assert_eq!(visual.section, index.rows[0].section);
             let file = index.files.iter().find(|f| f.id == visual.file_id).unwrap();
             assert_eq!(

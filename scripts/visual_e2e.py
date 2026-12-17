@@ -106,9 +106,10 @@ def check_notes(page, api, root, snap, screenshots):
     field = page.get_by_role("textbox", name="图表批注", exact=True)
     table.locator("td").first.click()
     marked(table)
-    if table.locator("figcaption").count():
+    caption = table.locator(".caption-block [lang=en]")
+    if caption.count():
         expect(page.locator(".visual-notes blockquote")).to_have_text(
-            table.locator("figcaption").text_content()
+            caption.text_content()
         )
     field.fill("检查小数位数")
     math.locator(".tex-display").click()

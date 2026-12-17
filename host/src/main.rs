@@ -15,6 +15,7 @@ mod sync;
 #[cfg(test)]
 mod tests;
 mod translate;
+mod turns;
 mod visual;
 mod visual_notes;
 mod whole;
@@ -188,6 +189,15 @@ async fn perform(app: &App, v: Value) -> Result<Value> {
             .context("请使用 --lan 启动当前项目")?
             .manage(op)
             .await),
+        "template.save" | "template.delete" => {
+            let result = app.registry.template(op, &v)?;
+            app.notify(json!({"type":"agent.changed"}));
+            Ok(result)
+        }
+        "review.context" => {
+            let mut p = app.project.lock().await;
+            turns::preview(&mut p, &v["attachments"])
+        }
         "agent.list" => app.registry.list(app.demo),
         "agent.probe" => jobs::probe(app, strval(&v, "id")?).await,
         "agent.save" | "agent.delete" | "agent.default" => {
@@ -238,6 +248,7 @@ async fn perform(app: &App, v: Value) -> Result<Value> {
                 snapshot["citations"] = json!(citations);
                 snapshot["labels"] = json!(labels);
                 snapshot["operations"] = json!(project.operations()?);
+                snapshot["templates"] = json!(app.registry.templates()?);
                 snapshot["autoBuild"] = json!(build::automatic(&project)?);
                 snapshot["buildState"] = app.build_state.lock().await.clone();
                 snapshot["config"] = json!(build::Config::read(&project)?);
@@ -323,10 +334,14 @@ async fn perform(app: &App, v: Value) -> Result<Value> {
             Ok(json!({}))
         }
         "selection" | "review" | "edit" | "propose" => {
-            let target = app.project.lock().await.selection(&v)?;
+            let mut project = app.project.lock().await;
+            let target = project.selection(&v)?;
             if op == "selection" {
-                let explanation = app.project.lock().await.explanation(&target)?;
-                return Ok(json!({"target":target,"explanationZh":explanation}));
+                let explanation = project.explanation(&target)?;
+                let explanations = turns::explanations(&project, &target)?;
+                return Ok(
+                    json!({"target":target,"explanationZh":explanation,"explanations":explanations}),
+                );
             }
             if op == "edit" || op == "propose" {
                 let answer = if op == "edit" {
@@ -334,23 +349,19 @@ async fn perform(app: &App, v: Value) -> Result<Value> {
                 } else {
                     v["reply"].clone()
                 };
-                let p = app
-                    .project
-                    .lock()
-                    .await
-                    .propose(&target, &answer.to_string())?;
+                let p = project.propose(&target, &answer.to_string())?;
                 app.notify(json!({"type":"project.changed"}));
                 Ok(p)
             } else {
+                ensure!(
+                    !app.remote || v.get("attachments").is_none(),
+                    "附加上下文仅允许在本机使用"
+                );
+                let turn = turns::Turn::prepare(&mut project, target, &v)?;
+                drop(project);
                 jobs::start(
                     app.clone(),
-                    jobs::Task::Review(
-                        Box::new(target),
-                        v["instruction"].as_str().unwrap_or("").into(),
-                        serde_json::from_value(
-                            v.get("action").cloned().unwrap_or(json!("rewrite")),
-                        )?,
-                    ),
+                    jobs::Task::Review(Box::new(turn)),
                     v["provider"]
                         .as_str()
                         .map(str::to_owned)

@@ -498,3 +498,178 @@ fn zip_import_limits_paths_and_source_only_round_trip() {
         );
     }
 }
+
+#[test]
+fn captions_preserve_body_ids_offsets_notes_and_exact_bytes() -> Result<()> {
+    let (dir, mut p) = paper();
+    let path = dir.path().join("main.tex");
+    let source = r"\documentclass{article}
+\begin{document}
+% 前言 🧪
+Duplicate.
+\begin{figure}
+\begin{subfigure}{.5\linewidth}\caption{Nested.}\end{subfigure}
+\caption[Short {name}]{  Duplicate. Original \textbf{gain} $x$ is 23\% \cite{key}.  }
+\label{fig:one}
+\end{figure}
+Duplicate.
+\begin{table}
+\caption[Table]{Original result.}
+\end{table}
+\end{document}"
+        .replace('\n', "\r\n");
+    fs::write(&path, &source)?;
+    let idx = p.index()?;
+    let body = idx
+        .rows
+        .iter()
+        .filter(|r| r.visual_id.is_none())
+        .collect::<Vec<_>>();
+    assert_eq!(body.len(), 2);
+    // Upgrade a cache from before captions were included in the index.
+    p.db.execute(
+        "UPDATE indices SET rows=? WHERE file='main.tex' AND rev=?",
+        rusqlite::params![serde_json::to_string(&body)?, body[0].revision],
+    )?;
+    let fresh = p.index()?;
+    assert_eq!(fresh.rows.len(), 5);
+    for (a, b) in body
+        .iter()
+        .zip(fresh.rows.iter().filter(|r| r.visual_id.is_none()))
+    {
+        assert_eq!(a.sentence_id, b.sentence_id);
+        assert_eq!(a.block_id, b.block_id);
+    }
+    for v in fresh.visuals {
+        let row = fresh
+            .rows
+            .iter()
+            .find(|r| r.visual_id.as_deref() == Some(&v.id))
+            .unwrap();
+        let t = p.selection(
+            &json!({"granularity":"block","blockId":row.block_id,"revision":row.revision}),
+        )?;
+        assert_eq!(t.source, v.caption);
+        assert_eq!(source[t.byte_start..t.byte_end], v.caption);
+        let units = source.encode_utf16().collect::<Vec<_>>();
+        assert_eq!(
+            String::from_utf16(&units[t.utf16_start..t.utf16_end])?,
+            v.caption
+        );
+        assert!(t.source.contains("Original"));
+        assert!(p.propose(&t, &answer("escape} more {")).is_err());
+        assert!(p.propose(&t, &answer("break %")).is_err());
+        visual_notes::save(&mut p, &v.id, "独立批注", "")?;
+        let revised = t.source.replace("Original", "Revised");
+        let prop = p.propose(&t, &answer(&revised))?;
+        let id = strval(&prop, "id")?;
+        assert_eq!(prop["risks"], json!([]));
+        if v.kind == "figure" {
+            assert_eq!(t.source_ids.len(), 2);
+            assert!(!p.propose(&t, &answer("Changed."))?["risks"]
+                .as_array()
+                .unwrap()
+                .is_empty());
+        }
+        fs::write(&path, format!("{source}% other editor"))?;
+        assert!(p
+            .change(id, "apply")
+            .unwrap_err()
+            .to_string()
+            .contains("冲突"));
+        fs::write(&path, &source)?;
+        p.change(id, "apply")?;
+        assert_eq!(
+            fs::read(&path)?,
+            source.replace(&t.source, &revised).as_bytes()
+        );
+        let modified = p.index()?;
+        let visual = modified.visuals.iter().find(|o| o.kind == v.kind).unwrap();
+        let notes = visual_notes::snapshot(&p.db, &modified.visuals)?;
+        assert_eq!(json!(notes[visual.id.as_str()])["note"], "独立批注");
+        assert!(modified
+            .rows
+            .iter()
+            .any(|r| r.source.contains("Revised") && r.translation_state == "stale"));
+        p.change(id, "undo")?;
+        assert_eq!(fs::read(&path)?, source.as_bytes());
+        let restored = p.index()?;
+        assert!(visual_notes::snapshot(&p.db, &restored.visuals)?.contains_key(v.id.as_str()));
+    }
+    Ok(())
+}
+
+#[test]
+fn follow_up_keeps_only_selected_branch_and_matching_revision() -> Result<()> {
+    let (_d, mut p) = paper();
+    let rows = p.index()?.rows;
+    let s = &rows[0];
+    for action in ["rewrite", "explain"] {
+        let mut req = json!({"instruction":"第 1 轮","action":action});
+        for n in 1..=6 {
+            let t = turns::Turn::prepare(&mut p, s.clone(), &req)?;
+            let request = t.request();
+            assert_eq!(request["source"], s.source);
+            assert!(request.get("attachments").is_none());
+            if n == 1 {
+                assert!(request.get("history").is_none());
+            } else {
+                let history = request["history"].as_array().unwrap();
+                assert_eq!(history.len(), (n - 1).min(4));
+                let prev = history.last().unwrap();
+                assert_eq!(prev["instruction"], format!("第 {} 轮", n - 1));
+                assert_eq!(prev["explanationZh"], format!("回复 {}", n - 1));
+                if action == "rewrite" {
+                    assert_eq!(prev["replacementTex"], format!("Revised {n}"));
+                }
+            }
+            let mut reply = json!({"kind":"explanation","explanationZh":format!("回复 {n}")});
+            if action == "rewrite" {
+                reply["kind"] = json!("replacement");
+                reply["replacementTex"] = json!(format!("Revised {}", n + 1));
+            }
+            let saved = t.save(&mut p, &reply.to_string(), "test")?;
+            req["followUp"] = saved["id"].clone();
+            req["instruction"] = json!(format!("第 {} 轮", n + 1));
+        }
+        assert!(turns::Turn::prepare(&mut p, rows[1].clone(), &req).is_err());
+        let mut other = s.clone();
+        other.revision.push('0');
+        assert!(turns::Turn::prepare(&mut p, other, &req).is_err());
+        if action == "rewrite" {
+            p.change(strval(&req, "followUp")?, "reject")?;
+            assert!(turns::Turn::prepare(&mut p, s.clone(), &req).is_err());
+        } else {
+            assert_eq!(turns::explanations(&p, s)?.len(), 6);
+        }
+    }
+    Ok(())
+}
+
+#[test]
+fn attachments_bound_unicode_and_require_current_preview() -> Result<()> {
+    let (dir, mut p) = paper();
+    let source=format!("\\documentclass{{article}}\n\\begin{{document}}\n\\begin{{abstract}}{}\\end{{abstract}}\n\\section{{Methods}}\n{}.\n\\end{{document}}","文".repeat(4200),"🧪".repeat(6200));
+    fs::write(dir.path().join("main.tex"), source)?;
+    let target = p.index()?.rows.pop().unwrap();
+    let opts =
+        json!({"abstract":true,"section":target.section,"glossary":true,"arbitrary":"secret"});
+    let preview = turns::preview(&mut p, &opts)?;
+    for (k, len) in [("abstract", 4000), ("section", 6000)] {
+        assert_eq!(preview["items"][k]["chars"], len);
+        assert_eq!(preview["items"][k]["truncated"], true);
+    }
+    let mut req =
+        json!({"instruction":"检查","attachments":opts,"contextDigest":preview["digest"]});
+    let sent = turns::Turn::prepare(&mut p, target.clone(), &req)?.request();
+    assert_eq!(
+        sent["attachments"]["section"],
+        preview["items"]["section"]["text"]
+    );
+    assert!(sent["attachments"].get("arbitrary").is_none());
+    translate::set_glossary(&p, &json!({"terms":{"item":"条目"},"previous":{}}))?;
+    assert!(turns::Turn::prepare(&mut p, target.clone(), &req).is_err());
+    req["contextDigest"] = json!("invalid");
+    assert!(turns::Turn::prepare(&mut p, target, &req).is_err());
+    Ok(())
+}

@@ -2173,3 +2173,56 @@ footer .statuslight {
 		transition-duration: 0.01ms !important;
 	}
 }
+
+.block.caption-block {
+	border-top: 1px solid var(--line);
+	cursor: auto;
+	padding-top: 4px;
+}
+.review-tools {
+	font-size: 13px;
+	margin: 9px 0;
+}
+.review-tools summary {
+	cursor: pointer;
+	color: var(--accent);
+	padding: 4px 0;
+}
+.review-tools[open] {
+	background: #f6f7fb;
+	padding: 6px 12px 12px;
+	border-radius: 10px;
+}
+.review-tools pre {
+	white-space: pre-wrap;
+	max-height: 190px;
+	overflow: auto;
+	overflow-wrap: anywhere;
+}
+.inspector .review-tools .context-choice {
+	display: flex;
+	flex-direction: row;
+	align-items: center;
+	gap: 6px;
+}
+.review-tools .context-choice input { width: auto; accent-color: var(--accent); }
+.review-tools select, .review-tools input { max-width: 100%; }
+.review-tools input:not([type="checkbox"]) { display: block; width: 100%; margin: 6px 0; }
+.review-tools .subhead { margin-top: 8px; justify-content: space-between; }
+.custom-chips button { border-radius: 15px; color: var(--accent); }
+.review-tools button, .custom-chips button { font-size: 12px; min-height: 28px; }
+.custom-chips, .follow-banner {
+	display: flex;
+	align-items: center;
+	gap: 6px;
+	flex-wrap: wrap;
+	margin-block: 8px;
+}
+.follow-banner {
+	background: var(--wash);
+	color: var(--accent);
+	font-size: 12px;
+	padding: 6px 10px;
+	border-radius: 9px;
+	justify-content: space-between;
+}

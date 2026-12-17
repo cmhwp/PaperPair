@@ -321,7 +321,7 @@ def run(out, provider):
             capture("reader-mobile")
             page.set_viewport_size({"width": 1440, "height": 900})
             page.get_by_role("button", name="排版 PDF").click()
-            pdf = page.get_by_title("论文 PDF")
+            pdf = page.locator('.pdfsheet[data-page="1"] img')
             expect(pdf).to_be_visible(timeout=125000)
             pdf.evaluate("el=>el.decode()")
             w = pdf.bounding_box()["width"]

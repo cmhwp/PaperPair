@@ -125,8 +125,9 @@ def check(browser, local):
         == 1
     )
     assert client.get(origin + graphic).status == 200
+    assert "templates" not in data
     assert all(
-        not {"command", "args", "envKeys", "resolved", "loginHint"} & a.keys()
+        not {"command", "args", "envKeys", "resolved", "loginHint", "baseUrl", "headerNames","hasApiKey"} & a.keys()
         for a in data["registry"]["agents"]
     )
     expect(button(remote, "排版 PDF")).to_be_disabled()
@@ -135,6 +136,9 @@ def check(browser, local):
     for op in [
         "lan.status",
         "lan.issue",
+        "template.save",
+        "template.delete",
+        "review.context",
         "agent.save",
         "agent.probe",
         "openProject",

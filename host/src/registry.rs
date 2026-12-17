@@ -19,6 +19,10 @@ pub struct Profile {
     pub args: Vec<String>,
     pub login_hint: String,
     pub custom: bool,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub base_url: String,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub model: String,
 }
 #[derive(Clone, Serialize)]
 pub struct Launch {
@@ -26,6 +30,122 @@ pub struct Launch {
     pub protocol: String,
     pub argv: Vec<String>,
     pub env: BTreeMap<String, String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub http: Option<HttpLaunch>,
+}
+#[derive(Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct HttpLaunch {
+    base_url: String,
+    model: String,
+    api_key: Option<String>,
+    headers: Environment,
+}
+
+fn http_protocol(protocol: &str) -> bool {
+    matches!(protocol, "openai-http" | "anthropic-http")
+}
+
+// Keep both URL parsers on the same narrow subset. Credentials belong in
+// encrypted fields, never in an authority, query string or fragment.
+fn validate_url(url: &str) -> Result<()> {
+    ensure!(
+        url.len() <= 2048
+            && url
+                .bytes()
+                .all(|b| b.is_ascii_alphanumeric() || b":/._~-[]".contains(&b)),
+        "Base URL 含非法字符"
+    );
+    let uri = url.parse::<axum::http::Uri>().context("Base URL 无效")?;
+    let host = uri.host().context("请填写完整 Base URL")?;
+    let authority = uri.authority().context("缺少主机名")?.as_str();
+    ensure!(
+        !host.is_empty()
+            && (authority == host
+                || uri
+                    .port_u16()
+                    .is_some_and(|n| n > 0 && authority == format!("{host}:{n}"))),
+        "Base URL 端口无效"
+    );
+    if host.starts_with('[') {
+        ensure!(
+            host.trim_matches(['[', ']'])
+                .parse::<std::net::Ipv6Addr>()
+                .is_ok(),
+            "IPv6 地址无效"
+        );
+    } else {
+        ensure!(
+            host.len() <= 253
+                && host.split('.').all(|part| !part.is_empty()
+                    && part.len() <= 63
+                    && !part.starts_with('-')
+                    && !part.ends_with('-')
+                    && part.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-')),
+            "主机名无效"
+        );
+    }
+    ensure!(
+        url.starts_with("https://")
+            || (url.starts_with("http://") && matches!(host, "127.0.0.1" | "localhost")),
+        "仅支持 HTTPS 或本机 http://127.0.0.1、http://localhost"
+    );
+    ensure!(
+        !uri.path().split('/').any(|p| matches!(p, "." | "..")),
+        "Base URL 路径无效"
+    );
+    Ok(())
+}
+const API_KEY: &str = "@key";
+fn update_http_secrets(values: &mut Environment, v: &Value) -> Result<()> {
+    let valid =
+        |s: &str| !s.is_empty() && s.len() <= 8192 && s.bytes().all(|b| (32..=126).contains(&b));
+    if let Some(key) = v.get("apiKey") {
+        if key.is_null() || key == "" {
+            values.remove(API_KEY);
+        } else {
+            let key = key.as_str().context("API Key 无效")?;
+            ensure!(valid(key) && !key.contains(' '), "API Key 含非法字符");
+            values.insert(API_KEY.into(), key.into());
+        }
+    }
+    if let Some(headers) = v.get("headers") {
+        for (name, value) in headers.as_object().context("自定义请求头格式错误")? {
+            let name = name.to_ascii_lowercase();
+            ensure!(
+                name.len() <= 100
+                    && name.parse::<axum::http::HeaderName>().is_ok()
+                    && !matches!(
+                        name.as_str(),
+                        "host"
+                            | "authorization"
+                            | "x-api-key"
+                            | "anthropic-version"
+                            | "content-length"
+                            | "transfer-encoding"
+                            | "connection"
+                            | "content-type"
+                            | "cookie"
+                            | "accept"
+                            | "expect"
+                            | "upgrade"
+                            | "te"
+                            | "trailer"
+                    )
+                    && !name.starts_with("proxy-"),
+                "禁止覆盖认证、连接或协议请求头"
+            );
+            if value.is_null() {
+                values.remove(&name);
+            } else {
+                let value = value.as_str().context("请求头值无效")?;
+                ensure!(valid(value), "请求头值需为可打印 ASCII 文本");
+                values.insert(name, value.into());
+            }
+        }
+    }
+    ensure!(values.len() <= 17, "自定义请求头过多");
+    Ok(())
 }
 struct Search {
     dirs: Vec<PathBuf>,
@@ -76,6 +196,9 @@ impl Search {
         None
     }
     fn argv(&self, p: &Profile) -> Option<Vec<String>> {
+        if http_protocol(&p.protocol) {
+            return Some(Vec::new());
+        }
         let mut path = self.which(&p.command);
         if !p.custom && p.id == "antigravity-acp" && self.managed.is_file() {
             path = Some(self.managed.clone());
@@ -191,6 +314,7 @@ impl Registry {
         let db = Connection::open(path)?;
         db.busy_timeout(std::time::Duration::from_secs(4))?;
         db.execute_batch("CREATE TABLE IF NOT EXISTS agents(id TEXT PRIMARY KEY, profile TEXT NOT NULL, secrets BLOB NOT NULL, env_keys TEXT NOT NULL, version TEXT NOT NULL);
+            CREATE TABLE IF NOT EXISTS templates(id TEXT PRIMARY KEY,name TEXT UNIQUE,instruction TEXT,action TEXT);
             CREATE TABLE IF NOT EXISTS defaults(role TEXT PRIMARY KEY,agent TEXT NOT NULL);")?;
         Ok(Some(db))
     }
@@ -273,7 +397,13 @@ impl Registry {
                 .map(|(_, s)| s.clone());
             let mut row = serde_json::to_value(&p)?;
             row["installed"] = json!(installed);
-            row["envKeys"] = json!(keys);
+            if http_protocol(&p.protocol) {
+                row["hasApiKey"] = json!(keys.iter().any(|k| k == API_KEY));
+                row["headerNames"] =
+                    json!(keys.iter().filter(|k| *k != API_KEY).collect::<Vec<_>>());
+            } else {
+                row["envKeys"] = json!(keys);
+            }
             row["version"] = json!(v);
             row["resolved"] = json!(argv.as_ref().and_then(|a| a.first()));
             row["probe"] = cached
@@ -295,6 +425,7 @@ impl Registry {
                     protocol: "cli".into(),
                     argv: vec![],
                     env: Default::default(),
+                    http: None,
                 },
                 String::new(),
             ));
@@ -305,7 +436,7 @@ impl Registry {
             .argv(&p)
             .context("not_installed：未找到 Agent 可执行文件")?;
         let fp = format!("{}:{:?}", version, Some(&argv));
-        let env = if p.custom {
+        let mut env = if p.custom {
             let db = self.database(false)?.context("Agent 配置缺失")?;
             let raw: Vec<u8> = db.query_row(
                 "SELECT secrets FROM agents WHERE id=? AND version=?",
@@ -316,8 +447,20 @@ impl Registry {
         } else {
             BTreeMap::new()
         };
+        let http = if http_protocol(&p.protocol) {
+            validate_url(&p.base_url)?;
+            Some(HttpLaunch {
+                base_url: p.base_url,
+                model: p.model,
+                api_key: env.remove(API_KEY),
+                headers: std::mem::take(&mut env),
+            })
+        } else {
+            None
+        };
         Ok((
             Launch {
+                http,
                 id: id.into(),
                 protocol: p.protocol,
                 argv,
@@ -360,25 +503,42 @@ impl Registry {
     pub fn save(&self, v: &Value) -> Result<String> {
         let name = crate::strval(v, "name")?.trim();
         let protocol = crate::strval(v, "protocol")?;
-        let command = crate::strval(v, "command")?.trim();
-        let args: Vec<String> = serde_json::from_value(v["args"].clone())?;
-        let login_hint = v["loginHint"].as_str().unwrap_or_default().trim();
+        let is_http = http_protocol(protocol);
         ensure!(
-            !name.is_empty()
-                && name.len() <= 160
-                && matches!(protocol, "acp" | "cli")
-                && !command.is_empty()
-                && command.len() <= 2048
-                && !command.contains('\0')
-                && args.len() <= 128
-                && login_hint.len() <= 512
-                && args.iter().all(|s| s.len() < 16384 && !s.contains('\0')),
-            "Agent 名称、协议、命令或参数无效"
+            !name.is_empty() && name.len() <= 160 && !name.chars().any(char::is_control),
+            "Agent 名称无效"
         );
-        ensure!(
-            Path::new(command).is_absolute() || Path::new(command).components().count() == 1,
-            "命令请使用绝对路径或 PATH 中的程序名"
-        );
+        let (command, args, login_hint, base_url, model) = if is_http {
+            let url = crate::strval(v, "baseUrl")?;
+            validate_url(url)?;
+            let model = crate::strval(v, "model")?;
+            ensure!(
+                !model.trim().is_empty()
+                    && model.len() <= 256
+                    && !model.chars().any(char::is_control),
+                "模型名称无效"
+            );
+            ("", vec![], "", url.trim_end_matches('/'), model.trim())
+        } else {
+            ensure!(matches!(protocol, "acp" | "cli"), "Agent 协议无效");
+            let command = crate::strval(v, "command")?.trim();
+            let args: Vec<String> = serde_json::from_value(v["args"].clone())?;
+            let login_hint = v["loginHint"].as_str().unwrap_or_default().trim();
+            ensure!(
+                !command.is_empty()
+                    && command.len() <= 2048
+                    && !command.contains('\0')
+                    && args.len() <= 128
+                    && login_hint.len() <= 512
+                    && args.iter().all(|s| s.len() < 16384 && !s.contains('\0')),
+                "Agent 命令或参数无效"
+            );
+            ensure!(
+                Path::new(command).is_absolute() || Path::new(command).components().count() == 1,
+                "命令请使用绝对路径或 PATH 中的程序名"
+            );
+            (command, args, login_hint, "", "")
+        };
         let mut db = self.database(true)?.unwrap();
         let tx = db.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
         let id = v["id"]
@@ -386,18 +546,34 @@ impl Registry {
             .map(str::to_owned)
             .unwrap_or_else(|| format!("custom-{}", crate::uid()));
         let mut values = if v["id"].is_string() {
-            let raw: Vec<u8> = tx
+            let (raw, old): (Vec<u8>, String) = tx
                 .query_row(
-                    "SELECT secrets FROM agents WHERE id=? AND version=?",
+                    "SELECT secrets,profile FROM agents WHERE id=? AND version=?",
                     params![id, crate::strval(v, "version")?],
-                    |r| r.get(0),
+                    |r| Ok((r.get(0)?, r.get(1)?)),
                 )
                 .context("冲突：自定义 Agent 已修改或删除")?;
-            unseal(&raw)?
+            let old: Profile = serde_json::from_str(&old)?;
+            ensure!(
+                http_protocol(&old.protocol) == is_http,
+                "请新建不同类型的引擎"
+            );
+            if is_http && (old.base_url != base_url || old.protocol != protocol) && !raw.is_empty()
+            {
+                ensure!(
+                    v.get("apiKey").is_some(),
+                    "目标地址或协议已变更，请重新填写或明确清除凭据"
+                );
+                BTreeMap::new()
+            } else {
+                unseal(&raw)?
+            }
         } else {
             BTreeMap::new()
         };
-        if let Some(updates) = v["env"].as_object() {
+        if is_http {
+            update_http_secrets(&mut values, v)?;
+        } else if let Some(updates) = v["env"].as_object() {
             for (k, val) in updates {
                 ensure!(
                     !k.is_empty()
@@ -424,6 +600,8 @@ impl Registry {
             args,
             login_hint: login_hint.into(),
             custom: true,
+            base_url: base_url.into(),
+            model: model.into(),
         };
         tx.execute(
             "INSERT OR REPLACE INTO agents VALUES(?,?,?,?,?)",
@@ -437,6 +615,44 @@ impl Registry {
         )?;
         tx.commit()?;
         Ok(id)
+    }
+    pub fn templates(&self) -> Result<Vec<Value>> {
+        let Some(db) = self.database(false)? else {
+            return Ok(vec![]);
+        };
+        let mut q =
+            db.prepare("SELECT id,name,instruction,action FROM templates ORDER BY rowid")?;
+        let rows=q.query_map([],|r|Ok(json!({"id":r.get::<_,String>(0)?,"name":r.get::<_,String>(1)?,"instruction":r.get::<_,String>(2)?,"action":r.get::<_,String>(3)?})))?;
+        Ok(rows.collect::<rusqlite::Result<_>>()?)
+    }
+    pub fn template(&self, op: &str, v: &Value) -> Result<Value> {
+        let db = self.database(true)?.unwrap();
+        if op == "template.delete" {
+            ensure!(
+                db.execute(
+                    "DELETE FROM templates WHERE id=?",
+                    [crate::strval(v, "id")?]
+                )? == 1,
+                "模板已删除"
+            );
+            return Ok(json!({}));
+        }
+        let name = crate::strval(v, "name")?.trim();
+        let text = crate::strval(v, "instruction")?.trim();
+        let action = crate::strval(v, "action")?;
+        ensure!(
+            !name.is_empty()
+                && !name.chars().any(char::is_control)
+                && name.chars().count() <= 24
+                && !text.is_empty()
+                && text.len() < 16000
+                && matches!(action, "rewrite" | "explain"),
+            "模板名称、指令或类型无效"
+        );
+        let id = crate::uid();
+        ensure!(db.execute("INSERT OR IGNORE INTO templates SELECT ?,?,?,? WHERE (SELECT count(*) FROM templates)<48",
+            params![id,name,text,action])?==1,"模板同名或已满 48 条");
+        Ok(json!({"id":id}))
     }
     pub fn remove(&self, v: &Value) -> Result<()> {
         let id = crate::strval(v, "id")?;
@@ -618,5 +834,104 @@ mod tests {
         ))
         .unwrap();
         assert_eq!(zip.file_names().collect::<Vec<_>>(), vec!["main.tex"]);
+    }
+
+    #[test]
+    fn templates_persist_separately_and_validate_names() -> Result<()> {
+        let tmp = tempfile::tempdir()?;
+        let r = registry(tmp.path());
+        let v = json!({"name":"实验","instruction":"保留所有数字","action":"rewrite"});
+        let saved = r.template("template.save", &v)?;
+        assert!(r.template("template.save", &v).is_err());
+        assert!(r
+            .template(
+                "template.save",
+                &json!({"name":" ","instruction":"a","action":"rewrite"})
+            )
+            .is_err());
+        let fresh = registry(tmp.path());
+        let items = fresh.templates()?;
+        assert_eq!(items.len(), 1);
+        assert_eq!(items[0]["instruction"], v["instruction"]);
+        fresh.template("template.delete", &saved)?;
+        assert!(r.templates()?.is_empty());
+        Ok(())
+    }
+
+    #[test]
+    fn http_addresses_and_reserved_headers_are_checked() {
+        for url in [
+            "https://api.example.org/v1",
+            "http://127.0.0.1:11434/v1",
+            "http://localhost:9000",
+            "https://[::1]:8443/api/v1",
+        ] {
+            validate_url(url).unwrap();
+        }
+        for url in [
+            "http://localhost.example",
+            "http://127.0.0.2",
+            "ftp://localhost",
+            "http://localhost@evil.net",
+            "http://localhost:0",
+            "http://localhost:99999",
+            "https://host/?token=123",
+            "https://host/#secret",
+            "https://host\n/f",
+            "https://foo\\@bar",
+            "https:///v1",
+            "http://localhost/../foo",
+            "file:///tmp/file",
+            "http://127.0.0.1%00",
+        ] {
+            assert!(validate_url(url).is_err(), "{url}");
+        }
+        for v in [
+            json!({"headers":{"Host":"x"}}),
+            json!({"headers":{"x-demo":"x\r\nInjected: foo"}}),
+            json!({"headers":{"Authorization":"a"}}),
+            json!({"apiKey":"abc\nxyz"}),
+        ] {
+            assert!(update_http_secrets(&mut Environment::new(), &v).is_err());
+        }
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn http_dpapi_round_trip_and_destination_change() -> Result<()> {
+        let tmp = tempfile::tempdir()?;
+        let r = registry(tmp.path());
+        let mut v = json!({"name":"Engine","protocol":"openai-http","baseUrl":"http://localhost:9000/v1","model":"my-model","apiKey":"safe-test-key","headers":{"X-Token":"extra-test-header"}});
+        let id = r.save(&v)?;
+        let fresh = registry(tmp.path());
+        let (launch, _) = fresh.launch(&id, false)?;
+        assert!(launch.env.is_empty() && launch.argv.is_empty());
+        let http = launch.http.unwrap();
+        assert_eq!(http.api_key.as_deref(), Some("safe-test-key"));
+        assert_eq!(http.headers["x-token"], "extra-test-header");
+        let public = fresh.list(false)?.to_string();
+        let raw = fs::read(r.dir.join("agents.sqlite"))?;
+        for secret in ["extra-test-header", "safe-test-key"] {
+            assert!(!public.contains(secret));
+            assert!(!raw.windows(secret.len()).any(|w| w == secret.as_bytes()));
+        }
+        v["id"] = json!(id);
+        v["version"] = json!(r.identified(&id)?.2);
+        v.as_object_mut().unwrap().remove("apiKey");
+        v.as_object_mut().unwrap().remove("headers");
+        v["baseUrl"] = json!("https://elsewhere.example/v1");
+        assert!(r.save(&v).is_err());
+        v["apiKey"] = Value::Null;
+        v["protocol"] = json!("anthropic-http");
+        r.save(&v)?;
+        let changed = r.launch(&id, false)?.0.http.unwrap();
+        assert!(changed.api_key.is_none() && changed.headers.is_empty());
+        let paper = tmp.path().join("paper");
+        fs::create_dir(&paper)?;
+        fs::write(paper.join("main.tex"), r"\documentclass{article}")?;
+        r.separate(&paper)?;
+        let archive = zip::ZipArchive::new(std::io::Cursor::new(crate::archive::pack(&paper)?))?;
+        assert_eq!(archive.file_names().collect::<Vec<_>>(), ["main.tex"]);
+        Ok(())
     }
 }

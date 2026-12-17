@@ -1,5 +1,6 @@
-use crate::{index::Sentence, registry::Launch, App};
+use crate::{registry::Launch, turns::Turn, App};
 use anyhow::{anyhow, bail, ensure, Context, Result};
+use futures_util::{stream, StreamExt, TryStreamExt};
 use serde_json::{json, Value};
 use std::{path::PathBuf, process::Stdio, time::Duration};
 use tokio::{
@@ -21,16 +22,14 @@ pub enum Action {
 }
 
 pub enum Task {
-    Review(Box<Sentence>, String, Action),
+    Review(Box<Turn>),
     Translation(crate::translate::Plan),
 }
 
 impl Task {
     fn requests(&self) -> Vec<Value> {
         match self {
-            Self::Review(t, instruction, action) => vec![
-                json!({"source":t.source,"context":t.context,"zh":t.zh,"instruction":instruction,"action":action,"granularity":t.granularity}),
-            ],
+            Self::Review(turn) => vec![turn.request()],
             Self::Translation(plan) => plan.requests(),
         }
     }
@@ -42,13 +41,6 @@ pub async fn start(app: App, task: Task, provider: String) -> Result<Value> {
         cfg!(windows) || provider == "recording",
         "当前平台未验证 Agent 隔离"
     );
-    if let Task::Review(_, instruction, action) = &task {
-        ensure!(
-            (*action == Action::Explain || !instruction.trim().is_empty())
-                && instruction.len() < 16000,
-            "指令为空或过长"
-        );
-    }
     let id = crate::uid();
     let temp = tempfile::Builder::new()
         .prefix("paperpair-agent-")
@@ -86,6 +78,13 @@ pub async fn start(app: App, task: Task, provider: String) -> Result<Value> {
     tokio::spawn(async move {
         let result = {
             let work = async {
+                if launch.http.is_some() && matches!(task, Task::Translation(_)) {
+                    return stream::iter(task.requests())
+                        .map(|request| http_batch(&app, &key, &launch, request))
+                        .buffered(3)
+                        .try_collect::<Vec<String>>()
+                        .await;
+                }
                 let _permit = app.model_slots.acquire().await?;
                 let mut answers = Vec::new();
                 for request in task.requests() {
@@ -130,19 +129,7 @@ pub async fn start(app: App, task: Task, provider: String) -> Result<Value> {
                 Ok(answers) => {
                     let mut p = app.project.lock().await;
                     match &task {
-                        Task::Review(target, _, Action::Explain) => p.explain(target, &answers[0]),
-                        Task::Review(target, _, Action::Rewrite) => {
-                            p.propose(target, &answers[0]).and_then(|proposal| {
-                                p.db.execute(
-                                    "INSERT OR REPLACE INTO settings VALUES(?,?)",
-                                    rusqlite::params![
-                                        format!("provider/{}", proposal["id"].as_str().unwrap()),
-                                        provider
-                                    ],
-                                )?;
-                                Ok(proposal)
-                            })
-                        }
+                        Task::Review(turn) => turn.save(&mut p, &answers[0], &provider),
                         Task::Translation(plan) => plan.save(&mut p, &answers, &provider),
                     }
                 }
@@ -154,7 +141,7 @@ pub async fn start(app: App, task: Task, provider: String) -> Result<Value> {
             Ok(p) => {
                 if matches!(task, Task::Translation(_)) {
                     json!({"status":"ready","translation":p})
-                } else if matches!(task, Task::Review(_, _, Action::Explain)) {
+                } else if matches!(&task, Task::Review(turn) if turn.action==Action::Explain) {
                     json!({"status":"ready","explanation":p})
                 } else {
                     json!({"status":"ready","proposal":p})
@@ -169,6 +156,28 @@ pub async fn start(app: App, task: Task, provider: String) -> Result<Value> {
         app.notify(json!({"type":"job.finished","jobId":key}));
     });
     Ok(json!({"jobId":id}))
+}
+
+// Each HTTP batch owns its cancellation boundary. Dropping this future
+// kills the launcher and the Windows Job, closing even an idle SSE socket.
+pub async fn http_batch(app: &App, id: &str, launch: &Launch, request: Value) -> Result<String> {
+    let _slot = app.model_slots.acquire().await?;
+    let temp = tempfile::Builder::new()
+        .prefix("paperpair-http-")
+        .tempdir()?;
+    tokio::time::timeout(
+        Duration::from_secs(120),
+        collect(
+            app,
+            id,
+            request,
+            launch,
+            temp.path(),
+            &mut Checks::default(),
+        ),
+    )
+    .await
+    .context("HTTP 模型回合超过 120 秒")?
 }
 
 /// Use exactly the same launcher, isolation, concurrency limit and timeout as
@@ -231,7 +240,18 @@ pub async fn probe(app: &App, provider: &str) -> Result<Value> {
         .prefix("paperpair-probe-")
         .tempdir()?;
     let _slot = app.model_slots.acquire().await?;
-    let sentinel = {
+    // The HTTP driver gets only the prompt and its connection parameters.
+    // Exercise the same denied handles against a host-owned probe outside
+    // both the manuscript and the low-integrity working directory.
+    let canary;
+    let sentinel = if launch.http.is_some() {
+        canary = tempfile::Builder::new()
+            .prefix("paperpair-canary-")
+            .tempdir()?;
+        let file = canary.path().join("probe.txt");
+        std::fs::write(&file, b"probe")?;
+        file
+    } else {
         let project = app.project.lock().await;
         project.root.join(&project.main)
     };
@@ -333,9 +353,9 @@ async fn collect(
             Some("delta" | "message") if !id.is_empty() => {
                 let text = row["text"].as_str().unwrap_or_default();
                 if let Some(j) = app.jobs.lock().await.get_mut(id) {
-                    let mut buffer = j.value["text"].as_str().unwrap_or("").to_string();
-                    buffer.push_str(text);
-                    j.value["text"] = json!(buffer);
+                    if let Value::String(buffer) = &mut j.value["text"] {
+                        buffer.push_str(text);
+                    }
                 }
                 app.notify(json!({"type":"job.delta","jobId":id,"text":text}));
             }

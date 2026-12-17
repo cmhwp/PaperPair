@@ -11,6 +11,7 @@ use crate::{
     App,
 };
 use anyhow::{bail, ensure, Context, Result};
+use futures_util::{stream::FuturesOrdered, StreamExt};
 use rusqlite::{params, Connection};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
@@ -343,7 +344,7 @@ async fn batches(
     stop: &mut oneshot::Receiver<()>,
 ) -> Result<()> {
     loop {
-        let plan = {
+        let plans = {
             let _runtime = app.whole.lock().await;
             if stopped(stop) {
                 return Ok(());
@@ -360,38 +361,90 @@ async fn batches(
                 return Ok(());
             }
             state.attempt = attempt;
-            state.batch(&index, terms)?
-        };
-        let request = plan.requests().pop().context("没有待译原句")?;
-        let response = jobs::whole_batch(app, launch, request, stop).await;
-        let delay = {
-            let _runtime = app.whole.lock().await;
-            if stopped(stop) {
-                return Ok(());
+            let mut cursor = state.clone();
+            let mut plans = Vec::new();
+            for _ in 0..if launch.http.is_some() { 3 } else { 1 } {
+                let plan = cursor.batch(&index, terms.clone())?;
+                cursor.advance(&index, plan.rows.len())?;
+                plans.push(plan);
+                if cursor.status == Status::Ready {
+                    break;
+                }
             }
-            let mut p = app.project.lock().await;
-            match response.and_then(|answer| state.commit(&mut p, &plan, answer)) {
-                Ok(()) => {
-                    notify(app, state);
-                    if state.status == Status::Ready {
-                        return Ok(());
+            plans
+        };
+        // HTTP batches may finish out of order. Only the next contiguous
+        // batch can move the durable cursor. Pause drops all outstanding work.
+        let id = state.id.clone();
+        let mut pending = FuturesOrdered::new();
+        if launch.http.is_some() {
+            for plan in &plans {
+                let request = plan.requests().pop().context("没有待译原句")?;
+                pending.push_back(jobs::http_batch(app, &id, launch, request));
+            }
+        }
+        for plan in plans {
+            let response = if launch.http.is_some() {
+                tokio::select! {
+                    biased;
+                    _=&mut *stop=>return Ok(()),
+                    answer=pending.next()=>answer.context("缺少批次响应")?,
+                }
+            } else {
+                let request = plan.requests().pop().context("没有待译原句")?;
+                jobs::whole_batch(app, launch, request, stop).await
+            };
+            let delay = {
+                let _runtime = app.whole.lock().await;
+                if stopped(stop) {
+                    return Ok(());
+                }
+                let mut p = app.project.lock().await;
+                if launch.http.is_some() {
+                    let idx = p.index()?;
+                    state.check(&idx, &translate::glossary(&p)?)?;
+                    // The author may have filled a pending sentence during
+                    // another request. Re-plan without losing a failed attempt.
+                    if state.mode == Mode::Missing
+                        && idx.rows[state.targets[state.done]].translation_state == "ready"
+                    {
+                        break;
                     }
-                    continue;
+                    if state
+                        .batch(&idx, plan.terms.clone())?
+                        .rows
+                        .iter()
+                        .map(|r| &r.sentence_id)
+                        .ne(plan.rows.iter().map(|r| &r.sentence_id))
+                    {
+                        break;
+                    }
                 }
-                Err(e) if state.attempt < MAX_ATTEMPTS && retryable(&e) => {
-                    let delay = Duration::from_secs(u64::from(state.attempt));
-                    state.attempt += 1;
-                    state.error = Some(format!("{e:#}"));
-                    state.persist(&p.db)?;
-                    notify(app, state);
-                    delay
+                match response.and_then(|answer| state.commit(&mut p, &plan, answer)) {
+                    Ok(()) => {
+                        notify(app, state);
+                        if state.status == Status::Ready {
+                            return Ok(());
+                        }
+                        continue;
+                    }
+                    Err(e) if state.attempt < MAX_ATTEMPTS && retryable(&e) => {
+                        let delay = Duration::from_secs(u64::from(state.attempt));
+                        state.attempt += 1;
+                        state.error = Some(format!("{e:#}"));
+                        state.persist(&p.db)?;
+                        notify(app, state);
+                        delay
+                    }
+                    Err(e) => return Err(e),
                 }
-                Err(e) => return Err(e),
+            };
+            pending.clear();
+            tokio::select! {
+                _ = &mut *stop => return Ok(()),
+                _ = tokio::time::sleep(delay) => {},
             }
-        };
-        tokio::select! {
-            _ = &mut *stop => return Ok(()),
-            _ = tokio::time::sleep(delay) => {},
+            break;
         }
     }
 }

@@ -6,6 +6,7 @@ import {
 	type Snapshot,
 	type Granularity,
 } from "./protocol";
+import { Templates, useAttachments } from "./reviewTools";
 import { AgentSelect, selectedAgent } from "./agents";
 import { selectionRequest } from "./reading";
 import { Icon } from "./ui";
@@ -103,12 +104,14 @@ function useRevealResult() {
 	}, []);
 	return ref;
 }
-function Explanation({ text }: { text: string }) {
+type Answer = {id: string; instruction: string; explanationZh: string};
+function Explanation({ text, follow }: { text: string; follow?: () => void }) {
 	const ref = useRevealResult();
 	return (
 		<article className="explanation" ref={ref}>
 			<h3>中文解释</h3>
 			<p>{text}</p>
+			{follow && <button onClick={follow}>继续追问</button>}
 		</article>
 	);
 }
@@ -116,10 +119,12 @@ const example = "把准确率放在句首，保留两个原始数值";
 export function Suggestion({
 	p,
 	apply,
+	follow,
 	busy,
 }: {
 	p: Proposal;
 	busy: boolean;
+	follow?: () => void;
 	apply: (op: string, id: string) => void;
 }) {
 	const ref = useRevealResult();
@@ -166,6 +171,7 @@ export function Suggestion({
 							<Icon name="check" size={15} />
 							接受写回
 						</button>
+						{follow && <button disabled={busy} onClick={follow}>微调此方案</button>}
 						<button disabled={busy} onClick={() => apply("reject", p.id)}>
 							拒绝
 						</button>
@@ -298,7 +304,7 @@ type Props = {
 	report: (s: string) => void;
 	locate: () => void;
 	job?: { id: string; progress: string; action: string };
-	result?: { proposalId?: string; explanation?: string };
+	result?: { proposalId?: string; explanationId?: string; explanation?: string };
 	startJob: (id: string, action: string) => void;
 	buffer: EditBuffer;
 	requestedId?: string;
@@ -329,6 +335,9 @@ export function Inspector({
 	const [loadError, setLoadError] = useState("");
 	const [s, setTarget] = useState<Sentence>(),
 		[explanation, setExplanation] = useState(""),
+		[answers, setAnswers] = useState<Answer[]>([]),
+		[answerId, setAnswerId] = useState(""),
+		[followUp, setFollowUp] = useState<string>(),
 		[mode, setMode] = useState(startNotes ? "note" : "review"),
 		[doc, setDoc] = useState(""),
 		[pinned, setPinned] = useState(requestedId),
@@ -336,6 +345,17 @@ export function Inspector({
 		[busy, setBusy] = useState(false),
 		[noteId, setNoteId] = useState(rows[0].sentenceId);
 	const action = job?.action || draft.action || "rewrite";
+	const attachments = useAttachments(data, !!job || busy);
+	function follow(id: string) {
+		setFollowUp(id);
+		setMode("review");
+		updateDraft({ instruction: "", action });
+		document.getElementById("instruction")?.focus();
+	}
+	function selectChip(instruction: string, action: string) {
+		setFollowUp(undefined);
+		updateDraft({ instruction, action });
+	}
 	const mark = useRef<HTMLElement>(null);
 	useLayoutEffect(() => {
 		const el = mark.current;
@@ -352,7 +372,7 @@ export function Inspector({
 	const provider = selectedAgent(data.registry, "review", draft.choice || "");
 	useEffect(() => {
 		let active = true;
-		api<{ target: Sentence; explanationZh: string | null }>(
+		api<{ target: Sentence; explanationZh: string | null; explanations?: Answer[] }>(
 			"selection",
 			JSON.parse(sig),
 		)
@@ -360,6 +380,9 @@ export function Inspector({
 				if (active) {
 					setTarget(r.target);
 					setExplanation(r.explanationZh || "");
+					// An already running host may still serve the single-answer format.
+					setAnswers(r.explanations ?? []);
+					setAnswerId("");
 				}
 			})
 			.catch((e) => {
@@ -371,7 +394,7 @@ export function Inspector({
 		return () => {
 			active = false;
 		};
-	}, [sig, report]);
+	}, [sig, report, result?.explanationId]);
 	async function run(fn: () => Promise<void>) {
 		setBusy(true);
 		report("");
@@ -395,6 +418,7 @@ export function Inspector({
 			)
 				setEdit();
 			setPinned(undefined);
+			setFollowUp(undefined);
 			actionDone(p, op);
 			await refresh();
 		});
@@ -433,7 +457,8 @@ export function Inspector({
 		}
 		setMode(k);
 	}
-	const explanationText = result?.explanation || explanation;
+	const answer = answers.find(a => a.id === answerId) || answers[0];
+	const explanationText = answer?.explanationZh || result?.explanation || explanation;
 	const chips = [
 		["解释", "用中文解释所选内容及论证。", "explain"],
 		["学术润色", "润色所选英文，保留原意。", "rewrite"],
@@ -529,7 +554,7 @@ export function Inspector({
 										key={l}
 										aria-pressed={action === a && instruction === v}
 										onClick={() => {
-											updateDraft({ action: a, instruction: v });
+											selectChip(v, a);
 										}}
 									>
 										<Icon
@@ -542,13 +567,20 @@ export function Inspector({
 									</button>
 								))}
 							</div>
+							{!data.lan && <Templates items={data.templates ?? []} disabled={!!job || busy}
+								run={run} refresh={refresh} instruction={instruction} action={action} select={selectChip}/>}
+							{attachments.panel}
+							{followUp && <div className="follow-banner">
+								<span>{action === "explain" ? "继续追问当前解释" : "微调当前待审版本"} · 最多附带 4 轮</span>
+								<button onClick={() => setFollowUp(undefined)}>退出追问</button>
+							</div>}
 							<section className="composer">
 								<label className="sr" htmlFor="instruction">
 									改写指令
 								</label>
 								<textarea
 									id="instruction"
-									placeholder="告诉 AI 你想如何处理这段英文…"
+									placeholder={followUp ? "输入下一轮指令，例如「再简练一点」…" : "告诉 AI 你想如何处理这段英文…"}
 									onKeyDown={(e) => {
 										if (
 											(e.ctrlKey || e.metaKey) &&
@@ -600,7 +632,7 @@ export function Inspector({
 											title="发送 (Ctrl+Enter)"
 											aria-keyshortcuts="Control+Enter Meta+Enter"
 											className="primary"
-											disabled={!provider || busy || !instruction.trim()}
+											disabled={!provider || busy || attachments.waiting || !instruction.trim()}
 											onClick={() =>
 												run(async () => {
 													setPinned(undefined);
@@ -608,6 +640,8 @@ export function Inspector({
 														(
 															await api<{ jobId: string }>("review", {
 																...request,
+																...attachments.fields,
+																followUp,
 																provider,
 																instruction,
 																action,
@@ -615,6 +649,7 @@ export function Inspector({
 														).jobId,
 														action,
 													);
+													setFollowUp(undefined);
 												})
 											}
 										>
@@ -630,7 +665,19 @@ export function Inspector({
 								</div>
 							)}
 							{!job && explanationText && action === "explain" && (
-								<Explanation text={explanationText} />
+								<>
+									{answers.length > 1 && <label>解释版本
+										<select aria-label="解释版本" value={answer?.id} onChange={e => {
+											setAnswerId(e.target.value);
+											setFollowUp(undefined);
+										}}>
+											{answers.map((a,i) => <option value={a.id} key={a.id}>
+												第 {answers.length - i} 版 · {a.instruction.slice(0,48)}
+											</option>)}
+										</select>
+									</label>}
+									<Explanation key={answer?.id} text={explanationText} follow={answer && (() => follow(answer.id))}/>
+								</>
 							)}
 						</>
 					)}
@@ -718,7 +765,7 @@ export function Inspector({
 										<select
 											aria-label="待审版本"
 											value={pending.id}
-											onChange={(e) => setPinned(e.target.value)}
+											onChange={(e) => {setPinned(e.target.value); setFollowUp(undefined);}}
 										>
 											{proposals.map((p, i) => (
 												<option key={p.id} value={p.id}>
@@ -734,6 +781,7 @@ export function Inspector({
 									p={(pending || applied)!}
 									busy={busy || !!job}
 									apply={change}
+									follow={mode === "review" && pending ? () => follow(pending.id) : undefined}
 								/>
 							</>
 						)}

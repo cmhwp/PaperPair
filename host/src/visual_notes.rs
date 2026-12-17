@@ -12,11 +12,16 @@ pub struct Note {
     version: String,
 }
 
-fn anchors(visuals: &[Visual]) -> impl Iterator<Item = (&str, String)> {
+fn all_anchors(visuals: &[Visual], legacy: bool) -> impl Iterator<Item = (&str, String)> {
     let mut labels = HashMap::new();
     let mut copies = HashMap::new();
+    let mut ordinal = HashMap::new();
+    let mut total = HashMap::new();
     for v in visuals {
         *labels.entry((&v.file_id, &v.label)).or_insert(0usize) += 1;
+        if let Some(key) = &v.caption_anchor {
+            *total.entry(key).or_insert(0usize) += 1;
+        }
         *copies.entry((&v.file_id, &v.source)).or_insert(0usize) += 1;
     }
     visuals.iter().map(move |v| {
@@ -25,6 +30,10 @@ fn anchors(visuals: &[Visual]) -> impl Iterator<Item = (&str, String)> {
             && labels[&(&v.file_id, &v.label)] == 1
         {
             digest(format!("label\0{}\0{}\0{}", v.file_id, v.kind, v.label))
+        } else if let Some(key) = v.caption_anchor.as_ref().filter(|_| !legacy) {
+            let n = ordinal.entry(key).or_insert(0usize);
+            *n += 1;
+            digest(format!("caption\0{key}\0{}\0{n}", total[key]))
         } else {
             // source_id includes the file, exact bytes and duplicate ordinal.
             // If an identical block appears or disappears, do not silently
@@ -34,6 +43,24 @@ fn anchors(visuals: &[Visual]) -> impl Iterator<Item = (&str, String)> {
         };
         (v.id.as_str(), key)
     })
+}
+
+fn anchors(visuals: &[Visual]) -> impl Iterator<Item = (&str, String)> {
+    all_anchors(visuals, false)
+}
+
+pub fn upgrade_caption_anchors(db: &Connection, visuals: &[Visual]) -> Result<()> {
+    if visuals.iter().any(|v| v.caption_anchor.is_some()) {
+        for ((_, old), (_, new)) in all_anchors(visuals, true).zip(anchors(visuals)) {
+            if old != new {
+                db.execute(
+                    "UPDATE OR IGNORE visual_notes SET anchor=? WHERE anchor=?",
+                    params![new, old],
+                )?;
+            }
+        }
+    }
+    Ok(())
 }
 
 pub fn snapshot<'a>(db: &Connection, visuals: &'a [Visual]) -> Result<HashMap<&'a str, Note>> {
@@ -116,6 +143,34 @@ mod tests {
             crate::Failure(error).into_response().status(),
             StatusCode::CONFLICT
         );
+    }
+
+    #[test]
+    fn legacy_caption_note_migrates_without_changing_version() -> Result<()> {
+        let tmp = tempfile::tempdir()?;
+        let path = tmp.path().join("main.tex");
+        let source = r"\begin{document}
+\begin{figure}\caption[Short]{Old caption.}\end{figure}
+\end{document}";
+        fs::write(&path, source)?;
+        let mut project = Project::open(tmp.path())?;
+        let original = scan(&project);
+        let (_, key) = all_anchors(&original.visuals, true).next().unwrap();
+        project.db.execute(
+            "INSERT INTO visual_notes(anchor,note,version) VALUES(?, '标注', 'old')",
+            [key],
+        )?;
+        project.index()?;
+        fs::write(&path, source.replace("Old", "New"))?;
+        let idx = project.index()?;
+        let new_id = idx.visuals[0].id.as_str();
+        assert_ne!(new_id, original.visuals[0].id);
+        let current = snapshot(&project.db, &idx.visuals)?;
+        assert_eq!(current[new_id].note, "标注");
+        assert_eq!(current[new_id].version, "old");
+        conflict(save(&mut project, &original.visuals[0].id, "stale", "old").unwrap_err());
+        save(&mut project, new_id, "updated", "old")?;
+        Ok(())
     }
 
     #[test]

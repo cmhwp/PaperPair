@@ -28,10 +28,11 @@ pub struct Project {
     _lease: File,
 }
 
-fn counts(rows: &[Sentence]) -> HashMap<&str, usize> {
+fn counts(rows: &[Sentence]) -> HashMap<(bool, &str), usize> {
     let mut n = HashMap::new();
     for r in rows {
-        *n.entry(r.source.as_str()).or_default() += 1
+        *n.entry((r.visual_id.is_some(), r.source.as_str()))
+            .or_default() += 1
     }
     n
 }
@@ -74,9 +75,9 @@ fn reconcile(
         .take_while(|(a, b)| a == b)
         .count();
     let orig = counts(old);
-    let fresh: HashMap<String, usize> = counts(new)
+    let fresh: HashMap<(bool, String), usize> = counts(new)
         .into_iter()
-        .map(|(s, n)| (s.into(), n))
+        .map(|((caption, s), n)| ((caption, s.into()), n))
         .collect();
     let mut blocks = HashMap::new();
     let mut used_blocks = std::collections::HashSet::new();
@@ -89,19 +90,24 @@ fn reconcile(
         } else {
             None
         };
-        let same_count = orig.get(row.source.as_str()) == fresh.get(&row.source);
+        let caption = row.visual_id.is_some();
+        let old_count = orig.get(&(caption, row.source.as_str()));
+        let new_count = fresh.get(&(caption, row.source.clone()));
+        let same_count = old_count == new_count;
         let found = old
             .iter()
             .find(|o| {
-                offset == Some(o.byte_start)
+                o.visual_id.is_some() == caption
+                    && offset == Some(o.byte_start)
                     && o.source == row.source
                     && (same_count || hint.is_some())
             })
             .or_else(|| {
                 old.iter().find(|o| {
                     o.source == row.source
-                        && orig.get(o.source.as_str()) == Some(&1)
-                        && fresh.get(&row.source) == Some(&1)
+                        && o.visual_id.is_some() == caption
+                        && old_count == Some(&1)
+                        && new_count == Some(&1)
                 })
             })
             .or_else(|| {
@@ -176,6 +182,11 @@ impl Project {
             CREATE TABLE IF NOT EXISTS affected(file TEXT,rev TEXT,id TEXT,PRIMARY KEY(file,rev,id));
             CREATE TABLE IF NOT EXISTS proposals(id TEXT PRIMARY KEY, target TEXT, reply TEXT, state TEXT);
             CREATE TABLE IF NOT EXISTS explanations(file TEXT,rev TEXT,start INTEGER,end INTEGER,text TEXT NOT NULL,PRIMARY KEY(file,rev,start,end));
+            CREATE TABLE IF NOT EXISTS review_turns(id TEXT PRIMARY KEY, file TEXT,rev TEXT,start INTEGER,end INTEGER,action TEXT,instruction TEXT,reply TEXT,parent TEXT);
+            CREATE INDEX IF NOT EXISTS review_by_selection ON review_turns(file,rev,start,end,action);
+            INSERT INTO review_turns
+                SELECT lower(hex(randomblob(16))),file,rev,start,end,'explain','',json_object('kind','explanation','explanationZh',text),NULL
+                FROM explanations AS e WHERE NOT EXISTS(SELECT 1 FROM review_turns t WHERE t.file=e.file AND t.rev=e.rev AND t.start=e.start AND t.end=e.end AND t.action='explain');
             CREATE TABLE IF NOT EXISTS operations(id TEXT PRIMARY KEY, direction TEXT, file TEXT,start INTEGER,removed TEXT,inserted TEXT,before_hash TEXT,after_hash TEXT,state TEXT);
             CREATE TABLE IF NOT EXISTS machine_groups(ids TEXT, hashes TEXT, zh TEXT, glossary TEXT, provider TEXT, PRIMARY KEY(ids,hashes));
             CREATE TABLE IF NOT EXISTS translation_choices(id TEXT, base TEXT, choice TEXT, PRIMARY KEY(id,base));
@@ -200,6 +211,7 @@ impl Project {
     pub fn index(&mut self) -> Result<Index> {
         let mut idx = index::scan_main(&self.root, &self.main)?;
         let tx = self.db.transaction()?;
+        crate::visual_notes::upgrade_caption_anchors(&tx, &idx.visuals)?;
         for file in &idx.files {
             let saved: Option<String> = tx
                 .query_row(
@@ -301,6 +313,7 @@ impl Project {
                 row.section.clone_from(&dest.section);
                 // The parsed structure may be richer than an older cache of this revision.
                 row.heading = dest.heading;
+                row.visual_id.clone_from(&dest.visual_id);
                 *dest = row;
             }
         }
@@ -484,6 +497,13 @@ impl Project {
         } else {
             lf
         };
+        if target.visual_id.is_some() {
+            let wrapped = format!("{{{}}}", reply.replacement_tex);
+            ensure!(
+                index::argument(&wrapped, 0, b'{', b'}') == Some((1, wrapped.len() - 1)),
+                "图表注建议含未配对的花括号或注释，无法安全保留 caption 外壳"
+            );
+        }
         let id = uid();
         self.db.execute(
             "INSERT INTO proposals VALUES(?,?,?,'pending')",

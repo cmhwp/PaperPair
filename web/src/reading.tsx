@@ -444,12 +444,18 @@ export function Reader({
 										annotate={() => annotate(block.id)}
 										hasNote={!!data.visualNotes?.[block.id]}
 										dirty={!!visualDrafts[block.id]}
-										onSelect={linked?.length === 1
+										onSelect={block.kind === "text" && linked?.length === 1
 										? () => choose(linked[0][0].sentenceId, false, "block") : undefined}>
 										{linked?.map((part) => (
-											<div className="block abstract-block" key={part[0].blockId}
+											<div className={block.kind === "text" ? "block abstract-block" : "block caption-block"} key={part[0].blockId}
 												data-selected={part.some((r) => selected.includes(r.sentenceId)) || undefined}>
-												{linked.length > 1 && <button className="textbutton"
+												{block.kind !== "text" ? <div className="blockbar">
+													<span>{block.kind === "figure" ? "图注" : "表注"}</span>
+													<button onClick={() => choose(part[0].sentenceId, false, "block")}>
+														{block.kind === "figure" ? "选整段图注" : "选整段表注"}
+													</button>
+													{part.some((r) => r.translationState === "stale") && <small>待重译</small>}
+												</div> : linked.length > 1 && <button className="textbutton"
 													onClick={() => choose(part[0].sentenceId, false, "block")}>选整段</button>}
 												<AlignedPair block={part} selected={selected} choose={choose} pending={pending} />
 											</div>

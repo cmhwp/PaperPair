@@ -95,6 +95,13 @@ export function readingOrder(data: Snapshot, filter: string) {
 		const { rows, flow } = chapter(row.section);
 		rows.push(row);
 		const last = flow.at(-1);
+		if (row.visualId && last && !Array.isArray(last) && last.id === row.visualId) {
+			const blocks = last.linkedBlocks ??= [];
+			const current = blocks.at(-1);
+			if (current?.[0].blockId === row.blockId) current.push(row);
+			else blocks.push([row]);
+			continue;
+		}
 		if (Array.isArray(last) && last[0].blockId === row.blockId) last.push(row);
 		else flow.push([row]);
 	}
@@ -152,8 +159,8 @@ function Graphic({ item, slot }: { item: Numbered; slot: number }) {
 	);
 }
 
-function VisualContent({ item }: { item: Numbered }) {
-	const caption = item.caption && <figcaption><Tex text={item.caption} /></figcaption>;
+function VisualContent({ item, hideCaption }: { item: Numbered; hideCaption?: boolean }) {
+	const caption = !hideCaption && item.caption && <figcaption><Tex text={item.caption} /></figcaption>;
 	let content: ReactNode;
 	if (item.kind === "text") {
 		const body = item.source.replace(/^\\begin\s*\{[^{}]*\}/, "").replace(/\\end\s*\{[^{}]*\}$/, "")
@@ -199,7 +206,7 @@ export function PaperVisual({ item, children, onSelect, active, annotate, hasNot
 			onClick={(event) => {
 				const target = event.target;
 				if (!(target instanceof Element) || !event.currentTarget.contains(target)) return;
-				if (target.closest("button, a, .art-source, .abstract-block") || !window.getSelection()?.isCollapsed) return;
+				if (target.closest("button, a, .art-source, .abstract-block, .caption-block") || !window.getSelection()?.isCollapsed) return;
 				annotate();
 			}}>
 			<div className="art-bar">
@@ -238,7 +245,8 @@ export function PaperVisual({ item, children, onSelect, active, annotate, hasNot
 					</Dialog.Portal>
 				</Dialog.Root>
 			</div>
-			{children ?? <VisualContent item={item}/>}
+			{(item.kind !== "text" || !children) && <VisualContent item={item} hideCaption={!!children}/>}
+			{children}
 			{source && (
 				<div className="art-source">
 					<span>{file} · UTF-8 [{item.byteStart}, {item.byteEnd})</span>

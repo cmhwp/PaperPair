@@ -245,7 +245,7 @@ def run(work):
             flush=True,
         )
         page.get_by_role("button", name="排版 PDF").click()
-        expect(page.get_by_title("论文 PDF")).to_be_visible(timeout=125000)
+        expect(page.locator('.pdfsheet[data-page="1"] img')).to_be_visible(timeout=125000)
         expect(page.locator(".preview")).to_contain_text("排版成功")
         pdf = page.request.get(base + "/api/pdf").body()
         assert pdf.startswith(b"%PDF-")

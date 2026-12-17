@@ -12,7 +12,7 @@ use std::collections::{BTreeSet, HashMap};
 pub struct FrontMatter {
     title: String,
     title_file: String,
-    texts: HashMap<String, String>,
+    pub(crate) texts: HashMap<String, String>,
     inline_text_rows: HashMap<String, Vec<usize>>,
     trim_end_rows: BTreeSet<usize>,
 }

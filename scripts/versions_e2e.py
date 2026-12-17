@@ -167,7 +167,7 @@ See also \citep{smith2024,missing} and \citet{smith2024}.
         button("同屏 PDF").click()
         button("排版 PDF").click()
         first = finish(0)
-        img = page.locator(".inline-pdf img")
+        img = page.locator('.inline-pdf .pdfsheet[data-page="2"] img')
         expect(img).to_be_visible()
         assert (
             page.locator(".reader").bounding_box()["x"]
@@ -185,6 +185,7 @@ See also \citep{smith2024,missing} and \citet{smith2024}.
         page.get_by_label("PDF 页码").fill("2")
         page.get_by_label("PDF 页码").press("Enter")
         expect(img).to_have_attribute("src", f"/api/page/{first['id']}/2")
+        expect(img).to_be_in_viewport()
         button("回到定位").click()
         expect(marker).to_be_in_viewport()
         button("清除选择").click()
@@ -199,6 +200,7 @@ See also \citep{smith2024,missing} and \citet{smith2024}.
         page.get_by_label("PDF 页码").fill("2")
         page.get_by_label("PDF 页码").press("Enter")
         expect(img).to_have_attribute("src", f"/api/page/{first['id']}/2")
+        expect(img).to_be_in_viewport()
         button("发送改写").click()
         button("接受写回").click()
         accepted = finish(1)

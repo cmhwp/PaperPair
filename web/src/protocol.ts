@@ -1,5 +1,6 @@
 export type Granularity = "sentence" | "block" | "range";
 export type Sentence = {
+	visualId?: string;
 	granularity: Granularity;
 	heading?: "chapter" | "section" | "subsection" | "subsubsection" | "paragraph" | "subparagraph";
 	lineStart: number;
@@ -33,7 +34,11 @@ export type Proposal = {
 export type LocalAgent = {
 	id: string;
 	name: string;
-	protocol: "acp" | "cli";
+	protocol: "acp" | "cli" | "openai-http" | "anthropic-http";
+	baseUrl?: string;
+	model?: string;
+	hasApiKey?: boolean;
+	headerNames?: string[];
 	command?: string;
 	args?: string[];
 	resolved?: string;
@@ -126,6 +131,7 @@ export type Snapshot = {
 	lan?: boolean;
 	lanAvailable?: boolean;
 	whole?: WholeTranslation | null;
+	templates?: {id: string; name: string; instruction: string; action: string}[];
 	registry: Registry;
 	rows: Sentence[];
 	glossary: Record<string, string>;
@@ -146,7 +152,7 @@ export type Build = {
 	log: string;
 };
 export type Job = {
-	explanation?: { explanationZh: string };
+	explanation?: { id: string; explanationZh: string };
 	diagnostic?: string;
 	status: string;
 	text?: string;
